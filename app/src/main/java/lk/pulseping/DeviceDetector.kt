@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.view.WindowManager
@@ -135,7 +136,7 @@ object DeviceDetector {
             context.getSystemService(WifiManager::class.java)
                 ?.connectionInfo
                 ?.rssi
-                ?.takeIf { it != WifiManager.INVALID_RSSI }
+                ?.takeIf { it != WifiInfo.INVALID_RSSI }
         } catch (_: SecurityException) {
             null
         }
