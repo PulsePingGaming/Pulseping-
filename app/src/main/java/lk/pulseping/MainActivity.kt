@@ -17,6 +17,7 @@ import android.provider.Settings
 import android.util.Log
 import android.util.Patterns
 import android.view.View
+import android.view.ViewGroup
 import android.animation.ValueAnimator
 import android.animation.ObjectAnimator
 import android.widget.AdapterView
@@ -62,6 +63,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var intervalSpinner: Spinner
     private lateinit var customHostInput: EditText
     private lateinit var pulseRadar: PulseRadarView
+    private lateinit var reactorOuterRing: SegmentedReactorRingView
+    private lateinit var reactorInnerRing: SegmentedReactorRingView
+    private lateinit var cyberBackground: CyberBackgroundView
     private lateinit var unityBannerContainer: RelativeLayout
     private lateinit var signalStrengthValue: TextView
     private var bannerView: LevelPlayBannerAdView? = null
@@ -70,6 +74,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var suitePages: SuitePages
     private var selectedTab = TAB_PINGER
     private var lastAnimatedPing: String? = null
+    private var lastObservedHistory: String? = null
     private var currentSignalColor = Color.TRANSPARENT
     private var colorAnimator: ValueAnimator? = null
     private var alertAnimator: ObjectAnimator? = null
@@ -128,9 +133,22 @@ class MainActivity : AppCompatActivity() {
             intervalSpinner = findViewById(R.id.intervalSpinner)
             customHostInput = findViewById(R.id.customHostInput)
             pulseRadar = findViewById(R.id.pulseRadar)
+            reactorOuterRing = findViewById(R.id.reactorOuterRing)
+            reactorInnerRing = findViewById(R.id.reactorInnerRing)
+            reactorOuterRing.setRingIndex(0)
+            reactorInnerRing.setRingIndex(1)
             signalStrengthValue = findViewById(R.id.signalStrengthValue)
             unityBannerContainer = findViewById(R.id.unityBannerContainer)
             tabContent = findViewById(R.id.tabContent)
+            cyberBackground = CyberBackgroundView(this)
+            tabContent.addView(
+                cyberBackground,
+                0,
+                android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
             lastAdShownTime = getPreferences(MODE_PRIVATE)
                 .getLong(KEY_LAST_UNITY_AD, 0L)
 
@@ -139,7 +157,12 @@ class MainActivity : AppCompatActivity() {
             powerButton.setOnClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 it.animate().scaleX(0.94f).scaleY(0.94f).setDuration(65L).withEndAction {
-                    it.animate().scaleX(1f).scaleY(1f).setDuration(150L).start()
+                    it.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(180L)
+                        .setInterpolator(android.view.animation.OvershootInterpolator(2f))
+                        .start()
                 }.start()
                 toggleMonitor()
             }
@@ -197,7 +220,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (screenInitialized) uiHandler.post(refreshTask)
+        if (screenInitialized) {
+            cyberBackground.setActive(true)
+            uiHandler.post(refreshTask)
+        }
     }
 
     override fun onPause() {
@@ -205,6 +231,7 @@ class MainActivity : AppCompatActivity() {
         if (screenInitialized) {
             pulseRadar.setActive(false)
             pingGraph.setActive(false)
+            cyberBackground.setActive(false)
         }
         super.onPause()
     }
@@ -289,6 +316,22 @@ class MainActivity : AppCompatActivity() {
                 page.alpha = 0f
                 page.translationY = 9f * resources.displayMetrics.density
                 page.animate().alpha(1f).translationY(0f).setDuration(180L).start()
+                val content = (page as? ViewGroup)?.getChildAt(0) as? ViewGroup
+                for (index in 0 until (content?.childCount ?: 0)) {
+                    val child = content?.getChildAt(index) ?: continue
+                    child.alpha = 0f
+                    child.translationY = 8f * resources.displayMetrics.density
+                    child.scaleX = 0.985f
+                    child.scaleY = 0.985f
+                    child.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setStartDelay(index * 24L)
+                        .setDuration(220L)
+                        .start()
+                }
             }
         }
         listOf(R.id.navPinger, R.id.navSensi, R.id.navTools).forEachIndexed { index, id ->
@@ -471,7 +514,12 @@ class MainActivity : AppCompatActivity() {
         val jitter = preferences.getString(PingService.KEY_JITTER, null)
         val loss = preferences.getFloat(PingService.KEY_LOSS, 0f)
         val log = preferences.getString(PingService.KEY_LOG, "")
-        val samples = preferences.getString(PingService.KEY_HISTORY, "")
+        val history = preferences.getString(PingService.KEY_HISTORY, "").orEmpty()
+        if (history.isNotBlank() && history != lastObservedHistory) {
+            pulseRadar.triggerProbe()
+        }
+        lastObservedHistory = history
+        val samples = history
             .orEmpty()
             .split(',')
             .mapNotNull { it.toIntOrNull() }
@@ -503,6 +551,8 @@ class MainActivity : AppCompatActivity() {
         updateAlertBanner(signalDrop)
         animateSignalColor(targetColor)
         pulseRadar.setActive(running && !paused)
+        reactorOuterRing.setActive(running && !paused)
+        reactorInnerRing.setActive(running && !paused)
         pingGraph.setActive(running && !paused)
     }
 
@@ -627,6 +677,9 @@ class MainActivity : AppCompatActivity() {
         }
         pingGraph.setSignalColor(color)
         pulseRadar.setSignalColor(color)
+        reactorOuterRing.setRingColor(color)
+        reactorInnerRing.setRingColor(color)
+        cyberBackground.setSignalColor(color)
         serviceStatus.setTextColor(color)
         serviceStatus.background = GradientDrawable().apply {
             setColor(getColor(R.color.surface))

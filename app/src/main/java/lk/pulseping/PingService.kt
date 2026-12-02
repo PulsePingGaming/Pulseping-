@@ -233,7 +233,8 @@ class PingService : Service() {
     private fun tcpProbe(network: Network, address: String, port: Int): Boolean {
         return try {
             network.socketFactory.createSocket().use { socket ->
-                socket.connect(InetSocketAddress(InetAddress.getByName(address), port), SOCKET_TIMEOUT_MILLIS)
+                val destination = network.getAllByName(address).firstOrNull() ?: return false
+                socket.connect(InetSocketAddress(destination, port), SOCKET_TIMEOUT_MILLIS)
                 socket.isConnected
             }
         } catch (_: IOException) {
@@ -527,7 +528,7 @@ class PingService : Service() {
         private const val SOCKET_TIMEOUT_MILLIS = 500
         private const val DNS_HEADER_LENGTH = 12
         private const val DNS_PROBE_HOST = "one.one.one.one"
-        private val FALLBACK_ADDRESSES = listOf("1.1.1.1", "8.8.8.8")
+        private val FALLBACK_ADDRESSES = listOf("ff.garena.com", "1.1.1.1", "8.8.8.8")
 
         private data class ProbeStats(val attempts: Int, val dropped: Int)
     }

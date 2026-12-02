@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.view.WindowManager
@@ -14,6 +13,7 @@ data class DeviceProfile(
     val model: String,
     val displayName: String,
     val osVersion: String,
+    val ramAmount: String,
     val ramTier: String,
     val refreshRate: String,
     val densityDpi: Int
@@ -44,6 +44,10 @@ object DeviceDetector {
         }
         val memoryInfo = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memoryInfo)
+        val ramAmount = memoryInfo.totalMem
+            .takeIf { it > 0L }
+            ?.let { "%.1fGB".format(java.util.Locale.US, it / 1024.0 / 1024.0 / 1024.0) }
+            ?: "Unknown RAM"
         val ramTier = memoryInfo.totalMem
             .takeIf { it > 0L }
             ?.let(::ramTier)
@@ -60,6 +64,7 @@ object DeviceDetector {
             model = model,
             displayName = displayName,
             osVersion = "Android ${Build.VERSION.RELEASE}",
+            ramAmount = ramAmount,
             ramTier = ramTier,
             refreshRate = "${refreshRate}Hz",
             densityDpi = context.resources.displayMetrics.densityDpi
@@ -116,7 +121,9 @@ object DeviceDetector {
         }
         val isWifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         val capabilityStrength = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            capabilities?.signalStrength?.takeIf { it != Int.MIN_VALUE && it != -1 }
+            capabilities?.signalStrength?.takeIf {
+                it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED
+            }
         } else {
             null
         }
@@ -136,7 +143,7 @@ object DeviceDetector {
             context.getSystemService(WifiManager::class.java)
                 ?.connectionInfo
                 ?.rssi
-                ?.takeIf { it != WifiInfo.INVALID_RSSI }
+                ?.takeIf { it != -127 }
         } catch (_: SecurityException) {
             null
         }

@@ -5,7 +5,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -70,7 +72,7 @@ class SuitePages(private val context: Context) {
         val root = content(sensiPage)
         addHeader(root, "SENSI LAB", "BUILD A DEVICE-MATCHED STARTING PROFILE.")
         detectedBadge = text(
-            "DETECTED: ${detectedDevice.displayName} · ${detectedDevice.ramTier} · ${detectedDevice.refreshRate}",
+            "📱 DETECTED: ${detectedDevice.displayName} · ${detectedDevice.ramAmount} · ${detectedDevice.refreshRate}",
             11,
             R.color.neon_green,
             true
@@ -422,8 +424,22 @@ class SuitePages(private val context: Context) {
         val bar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 200
             progress = 0
-            progressTintList = android.content.res.ColorStateList.valueOf(color(R.color.crimson))
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(color(R.color.border))
+            val track = GradientDrawable().apply {
+                setColor(color(R.color.border))
+                cornerRadius = dp(3).toFloat()
+            }
+            val fill = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(color(R.color.crimson), color(R.color.neon_green))
+            ).apply {
+                cornerRadius = dp(3).toFloat()
+            }
+            progressDrawable = LayerDrawable(
+                arrayOf(track, ClipDrawable(fill, Gravity.START, ClipDrawable.HORIZONTAL))
+            ).apply {
+                setId(0, android.R.id.background)
+                setId(1, android.R.id.progress)
+            }
             tag = "BAR:$label"
         }
         row.addView(bar, matchWrap(dp(6)))
@@ -436,7 +452,11 @@ class SuitePages(private val context: Context) {
         addSectionTitle(root, "DEVICE & NETWORK DIAGNOSTICS")
         val diagnostics = card(root)
         diagnosticsNetwork = text("Network: Checking…", 12, R.color.text_primary, true)
-        diagnosticsModel = text("Device: ${detectedDevice.displayName}", 12, R.color.text_primary)
+        diagnosticsModel = text(
+            "Device: ${detectedDevice.displayName} · ${detectedDevice.ramAmount} RAM · ${detectedDevice.refreshRate}",
+            12,
+            R.color.text_primary
+        )
         diagnosticsOs = text("OS: ${detectedDevice.osVersion}", 12, R.color.text_primary)
         diagnosticsPackets = text("Transport probes: 0 · Failed: 0", 12, R.color.neon_green, true)
         listOf(diagnosticsNetwork, diagnosticsModel, diagnosticsOs, diagnosticsPackets)
@@ -594,7 +614,10 @@ class SuitePages(private val context: Context) {
             text = label
             textSize = size.toFloat()
             setTextColor(color(colorId))
-            if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+            if (bold) {
+                typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD)
+                letterSpacing = 0.08f
+            }
         }
 
     private fun background(fill: Int, stroke: Int, radiusDp: Int) = GradientDrawable().apply {
@@ -606,7 +629,12 @@ class SuitePages(private val context: Context) {
     private fun animateProgress(bar: ProgressBar?, value: Int) {
         bar ?: return
         barAnimators.remove(bar)?.cancel()
-        barAnimators[bar] = ValueAnimator.ofInt(bar.progress, value).apply {
+        barAnimators[bar] = android.animation.ObjectAnimator.ofInt(
+            bar,
+            "progress",
+            bar.progress,
+            value
+        ).apply {
             duration = 400L
             addUpdateListener { bar.progress = it.animatedValue as Int }
             start()

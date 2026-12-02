@@ -23,6 +23,8 @@ class PulseRadarView @JvmOverloads constructor(
     private var active = false
     private var phase = 0f
     private var animator: ValueAnimator? = null
+    private var shockwaveAnimator: ValueAnimator? = null
+    private var shockwaveProgress = -1f
 
     fun setSignalColor(color: Int) {
         signalColor = color
@@ -50,6 +52,24 @@ class PulseRadarView @JvmOverloads constructor(
         invalidate()
     }
 
+    fun triggerProbe() {
+        shockwaveAnimator?.cancel()
+        shockwaveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 720L
+            addUpdateListener {
+                shockwaveProgress = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    shockwaveProgress = -1f
+                    invalidate()
+                }
+            })
+            start()
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (active) setActive(false).also { setActive(true) }
@@ -58,6 +78,8 @@ class PulseRadarView @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         animator?.cancel()
         animator = null
+        shockwaveAnimator?.cancel()
+        shockwaveAnimator = null
         super.onDetachedFromWindow()
     }
 
@@ -85,6 +107,16 @@ class PulseRadarView @JvmOverloads constructor(
             paint.strokeWidth = 2f * density
             bounds.set(centerX - maxRadius, centerY - maxRadius, centerX + maxRadius, centerY + maxRadius)
             canvas.drawArc(bounds, phase * 360f, 105f, false, paint)
+        }
+        if (shockwaveProgress >= 0f) {
+            paint.alpha = ((1f - shockwaveProgress) * 210).toInt()
+            paint.strokeWidth = (2.5f - shockwaveProgress * 1.5f) * density
+            canvas.drawCircle(
+                centerX,
+                centerY,
+                maxRadius * (0.2f + shockwaveProgress * 0.78f),
+                paint
+            )
         }
     }
 }

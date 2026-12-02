@@ -46,7 +46,7 @@ class PingTileService : TileService() {
         val running = preferences.getBoolean(PingService.KEY_RUNNING, false)
         qsTile?.apply {
             state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-            label = "PulsePing"
+            label = if (running) "PulsePing" else "OFF"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val paused = preferences.getBoolean(PingService.KEY_PAUSED, false)
                 val lastPingMs = preferences.getLong(PingService.KEY_LAST_PING_MS, -1L)
