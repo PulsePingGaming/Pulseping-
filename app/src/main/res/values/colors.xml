@@ -1,12 +1,12 @@
 <resources>
-    <color name="background">#080305</color>
-    <color name="surface">#13070B</color>
+    <color name="background">#070306</color>
+    <color name="surface">#12080E</color>
     <color name="surface_alt">#1C0A10</color>
-    <color name="border">#3B121E</color>
+    <color name="border">#2E1220</color>
     <color name="crimson">#FF1E42</color>
     <color name="neon_green">#00E676</color>
     <color name="neon_cyan">#FF526A</color>
-    <color name="text_primary">#F1F6FA</color>
+    <color name="text_primary">#FFFFFF</color>
     <color name="text_secondary">#A9949A</color>
     <color name="danger">#FF1744</color>
 </resources>

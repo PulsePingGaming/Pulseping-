@@ -9,15 +9,24 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
@@ -29,6 +38,8 @@ class PingService : Service() {
     private lateinit var workerHandler: Handler
     private lateinit var notificationManager: NotificationManager
     private val recentLines = ArrayDeque<String>()
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     @Volatile
     private var paused = false
@@ -84,6 +95,7 @@ class PingService : Service() {
             ACTION_PAUSE -> {
                 paused = true
                 workerHandler.removeCallbacksAndMessages(null)
+                releaseSignalLocks()
                 preferences.edit().putBoolean(KEY_PAUSED, true).apply()
                 updateNotification()
                 PingTileService.requestRefresh(this)
@@ -92,6 +104,7 @@ class PingService : Service() {
             ACTION_RESUME -> {
                 paused = false
                 preferences.edit().putBoolean(KEY_PAUSED, false).apply()
+                acquireSignalLocks()
                 updateNotification()
                 PingTileService.requestRefresh(this)
                 scheduleProbe(0L)
@@ -124,10 +137,21 @@ class PingService : Service() {
             .putFloat(KEY_LOSS, 0f)
             .putString(KEY_LOG, "")
             .putString(KEY_HISTORY, "")
+            .putInt(KEY_PROBES_SENT, 0)
+            .putInt(KEY_PROBES_FAILED, 0)
             .apply()
+        sampleCount = 0
+        failedCount = 0
+        lastSuccessfulPing = null
+        jitterTotal = 0L
+        jitterSamples = 0
+        jitterAverage = null
+        lastPingText = null
+        recentLines.clear()
 
         try {
             startAsForeground()
+            acquireSignalLocks()
             updateNotification()
             PingTileService.requestRefresh(this)
             scheduleProbe(0L)
@@ -164,13 +188,15 @@ class PingService : Service() {
         val task = object : Runnable {
             override fun run() {
                 if (paused) return
-                val startedAt = SystemClock.elapsedRealtime()
+                val stabilization = stabilizeNetwork()
+                recordTransportStats(stabilization)
+                val pingStartedAt = SystemClock.elapsedRealtime()
                 val reachable = try {
                     InetAddress.getByName(host).isReachable(PROBE_TIMEOUT_MILLIS.toInt())
                 } catch (_: IOException) {
                     false
                 }
-                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                val elapsed = SystemClock.elapsedRealtime() - pingStartedAt
                 if (!paused) {
                     recordProbe(reachable, elapsed)
                     mainHandler.post { updateNotification() }
@@ -180,6 +206,145 @@ class PingService : Service() {
             }
         }
         workerHandler.postDelayed(task, delayMillis)
+    }
+
+    private fun stabilizeNetwork(): ProbeStats {
+        val connectivityManager = getSystemService(ConnectivityManager::class.java)
+        val network = connectivityManager?.activeNetwork
+            ?: return ProbeStats(attempts = 1, dropped = 1)
+        var attempts = 0
+        for (port in listOf(TCP_PORT_HTTPS, TCP_PORT_DNS)) {
+            for (address in FALLBACK_ADDRESSES) {
+                attempts++
+                if (tcpProbe(network, address, port)) {
+                    return ProbeStats(attempts, attempts - 1)
+                }
+            }
+        }
+        for (address in FALLBACK_ADDRESSES) {
+            attempts++
+            if (udpDnsProbe(network, address)) {
+                return ProbeStats(attempts, attempts - 1)
+            }
+        }
+        return ProbeStats(attempts, attempts)
+    }
+
+    private fun tcpProbe(network: Network, address: String, port: Int): Boolean {
+        return try {
+            network.socketFactory.createSocket().use { socket ->
+                socket.connect(InetSocketAddress(InetAddress.getByName(address), port), SOCKET_TIMEOUT_MILLIS)
+                socket.isConnected
+            }
+        } catch (_: IOException) {
+            false
+        }
+    }
+
+    private fun udpDnsProbe(network: Network, address: String): Boolean {
+        val queryId = SystemClock.elapsedRealtime().toInt() and 0xffff
+        val query = createDnsQuery(queryId)
+        return try {
+            DatagramSocket().use { socket ->
+                socket.soTimeout = SOCKET_TIMEOUT_MILLIS
+                network.bindSocket(socket)
+                socket.connect(InetAddress.getByName(address), UDP_DNS_PORT)
+                socket.send(DatagramPacket(query, query.size))
+                val response = ByteArray(512)
+                val packet = DatagramPacket(response, response.size)
+                socket.receive(packet)
+                val responseId = ((packet.data[0].toInt() and 0xff) shl 8) or
+                    (packet.data[1].toInt() and 0xff)
+                packet.length >= DNS_HEADER_LENGTH && responseId == queryId
+            }
+        } catch (_: IOException) {
+            false
+        }
+    }
+
+    private fun createDnsQuery(queryId: Int): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use { output ->
+            output.writeShort(queryId)
+            output.writeShort(0x0100)
+            output.writeShort(1)
+            output.writeShort(0)
+            output.writeShort(0)
+            output.writeShort(0)
+            DNS_PROBE_HOST.split('.').forEach { label ->
+                val encoded = label.toByteArray(Charsets.US_ASCII)
+                output.writeByte(encoded.size)
+                output.write(encoded)
+            }
+            output.writeByte(0)
+            output.writeShort(1)
+            output.writeShort(1)
+        }
+        return bytes.toByteArray()
+    }
+
+    private fun recordTransportStats(stats: ProbeStats) {
+        preferences.edit()
+            .putInt(
+                KEY_PROBES_SENT,
+                preferences.getInt(KEY_PROBES_SENT, 0) + stats.attempts
+            )
+            .putInt(
+                KEY_PROBES_FAILED,
+                preferences.getInt(KEY_PROBES_FAILED, 0) + stats.dropped
+            )
+            .apply()
+    }
+
+    private fun acquireSignalLocks() {
+        try {
+            val powerManager = getSystemService(PowerManager::class.java)
+            if (cpuWakeLock == null && powerManager != null) {
+                cpuWakeLock = powerManager.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "$TAG:Monitor"
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } catch (exception: SecurityException) {
+            Log.e(TAG, "Unable to acquire the CPU wake lock", exception)
+        }
+
+        try {
+            @Suppress("DEPRECATION")
+            val manager = getSystemService(WifiManager::class.java)
+            if (wifiLock == null && manager != null) {
+                @Suppress("DEPRECATION")
+                wifiLock = manager.createWifiLock(
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                    "$TAG:WifiMonitor"
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } catch (exception: SecurityException) {
+            Log.e(TAG, "Unable to acquire the Wi-Fi performance lock", exception)
+        }
+    }
+
+    private fun releaseSignalLocks() {
+        try {
+            cpuWakeLock?.takeIf { it.isHeld }?.release()
+        } catch (exception: SecurityException) {
+            Log.e(TAG, "Unable to release the CPU wake lock", exception)
+        } finally {
+            cpuWakeLock = null
+        }
+        try {
+            wifiLock?.takeIf { it.isHeld }?.release()
+        } catch (exception: SecurityException) {
+            Log.e(TAG, "Unable to release the Wi-Fi performance lock", exception)
+        } finally {
+            wifiLock = null
+        }
     }
 
     private fun recordProbe(reachable: Boolean, elapsedMillis: Long) {
@@ -301,6 +466,7 @@ class PingService : Service() {
         paused = true
         if (::workerHandler.isInitialized) workerHandler.removeCallbacksAndMessages(null)
         if (::workerThread.isInitialized) workerThread.quitSafely()
+        releaseSignalLocks()
         preferences.edit()
             .putBoolean(KEY_RUNNING, false)
             .putBoolean(KEY_PAUSED, false)
@@ -314,6 +480,11 @@ class PingService : Service() {
             }
         }
         super.onDestroy()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground data-sync time limit reached; stopping the monitor")
+        stopSelf(startId)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -332,6 +503,8 @@ class PingService : Service() {
         const val KEY_LOSS = "loss"
         const val KEY_LOG = "log"
         const val KEY_HISTORY = "ping_history"
+        const val KEY_PROBES_SENT = "packets_sent"
+        const val KEY_PROBES_FAILED = "packets_dropped"
 
         const val EXTRA_TARGET_NAME = "target_name"
         const val EXTRA_HOST = "host"
@@ -346,7 +519,16 @@ class PingService : Service() {
         private const val PROBE_TIMEOUT_MILLIS = 1500L
         private const val MAX_LOG_LINES = 12
         private const val MAX_HISTORY_SAMPLES = 30
-        private const val HIGH_PING_MILLIS = 220L
+        private const val HIGH_PING_MILLIS = 180L
         private const val UNSTABLE_LOSS_PERCENT = 20f
+        private const val TCP_PORT_HTTPS = 443
+        private const val TCP_PORT_DNS = 53
+        private const val UDP_DNS_PORT = 53
+        private const val SOCKET_TIMEOUT_MILLIS = 500
+        private const val DNS_HEADER_LENGTH = 12
+        private const val DNS_PROBE_HOST = "one.one.one.one"
+        private val FALLBACK_ADDRESSES = listOf("1.1.1.1", "8.8.8.8")
+
+        private data class ProbeStats(val attempts: Int, val dropped: Int)
     }
 }

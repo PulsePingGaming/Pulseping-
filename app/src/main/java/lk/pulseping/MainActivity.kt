@@ -1,15 +1,19 @@
 package lk.pulseping
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import android.util.Patterns
 import android.view.View
@@ -23,18 +27,24 @@ import android.widget.RelativeLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.appcompat.app.AppCompatActivity
-import com.unity3d.ads.IUnityAdsInitializationListener
-import com.unity3d.ads.IUnityAdsLoadListener
-import com.unity3d.ads.IUnityAdsShowListener
-import com.unity3d.ads.UnityAds
-import com.unity3d.ads.UnityAdsShowOptions
-import com.unity3d.services.banners.BannerErrorInfo
-import com.unity3d.services.banners.BannerView
-import com.unity3d.services.banners.UnityBannerSize
+import com.unity3d.mediation.LevelPlay
+import com.unity3d.mediation.LevelPlayAdError
+import com.unity3d.mediation.LevelPlayAdInfo
+import com.unity3d.mediation.LevelPlayAdSize
+import com.unity3d.mediation.LevelPlayConfiguration
+import com.unity3d.mediation.LevelPlayInitError
+import com.unity3d.mediation.LevelPlayInitListener
+import com.unity3d.mediation.LevelPlayInitRequest
+import com.unity3d.mediation.banner.LevelPlayBannerAdView
+import com.unity3d.mediation.banner.LevelPlayBannerAdViewListener
+import com.unity3d.mediation.interstitial.LevelPlayInterstitialAd
+import com.unity3d.mediation.interstitial.LevelPlayInterstitialAdListener
 
 class MainActivity : AppCompatActivity() {
     private lateinit var preferences: SharedPreferences
@@ -43,6 +53,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pingValue: TextView
     private lateinit var jitterValue: TextView
     private lateinit var lossValue: TextView
+    private lateinit var probesSentValue: TextView
+    private lateinit var probesFailedValue: TextView
     private lateinit var logText: TextView
     private lateinit var alertBanner: TextView
     private lateinit var pingGraph: PingGraphView
@@ -51,7 +63,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var customHostInput: EditText
     private lateinit var pulseRadar: PulseRadarView
     private lateinit var unityBannerContainer: RelativeLayout
-    private var bannerView: BannerView? = null
+    private lateinit var signalStrengthValue: TextView
+    private var bannerView: LevelPlayBannerAdView? = null
+    private var interstitialAd: LevelPlayInterstitialAd? = null
     private lateinit var tabContent: android.widget.FrameLayout
     private lateinit var suitePages: SuitePages
     private var selectedTab = TAB_PINGER
@@ -76,6 +90,14 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            @Suppress("DEPRECATION")
+            val maximumRefreshRate = windowManager.defaultDisplay.supportedModes
+                .maxOfOrNull { it.refreshRate }
+                ?: 60f
+            window.attributes = window.attributes.apply {
+                preferredRefreshRate = minOf(120f, maximumRefreshRate)
+            }
             setContentView(R.layout.activity_main)
 
             val rootContainer = findViewById<View>(R.id.rootContainer)
@@ -97,6 +119,8 @@ class MainActivity : AppCompatActivity() {
             pingValue = findViewById(R.id.pingValue)
             jitterValue = findViewById(R.id.jitterValue)
             lossValue = findViewById(R.id.lossValue)
+            probesSentValue = findViewById(R.id.probesSentValue)
+            probesFailedValue = findViewById(R.id.probesFailedValue)
             logText = findViewById(R.id.logText)
             alertBanner = findViewById(R.id.alertBanner)
             pingGraph = findViewById(R.id.pingGraph)
@@ -104,6 +128,7 @@ class MainActivity : AppCompatActivity() {
             intervalSpinner = findViewById(R.id.intervalSpinner)
             customHostInput = findViewById(R.id.customHostInput)
             pulseRadar = findViewById(R.id.pulseRadar)
+            signalStrengthValue = findViewById(R.id.signalStrengthValue)
             unityBannerContainer = findViewById(R.id.unityBannerContainer)
             tabContent = findViewById(R.id.tabContent)
             lastAdShownTime = getPreferences(MODE_PRIVATE)
@@ -120,50 +145,49 @@ class MainActivity : AppCompatActivity() {
             }
             refreshMonitorState()
             screenInitialized = true
-            UnityAds.initialize(this, "800451143", false, object : IUnityAdsInitializationListener {
-                override fun onInitializationComplete() {
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed) return@runOnUiThread
-                        bannerView = BannerView(
-                            this@MainActivity,
-                            "BP_Banner_Android",
-                            UnityBannerSize(320, 50)
-                        ).also { banner ->
-                            banner.listener = object : BannerView.Listener() {
-                                override fun onBannerFailedToLoad(
-                                    bannerAdView: BannerView,
-                                    errorInfo: BannerErrorInfo
-                                ) {
-                                    runOnUiThread {
-                                        Toast.makeText(
-                                            this@MainActivity,
-                                            "Unity Ads banner failed to load: ${errorInfo.errorCode} - ${errorInfo.errorMessage}",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
-                                }
-                            }
-                            unityBannerContainer.addView(banner)
-                            banner.load()
-                        }
-                        loadInterstitial()
-                    }
-                }
+            try {
+                LevelPlay.init(
+                    this,
+                    LevelPlayInitRequest.Builder(LEVELPLAY_APP_KEY).build(),
+                    object : LevelPlayInitListener {
+                        override fun onInitSuccess(configuration: LevelPlayConfiguration) {
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                bannerView = LevelPlayBannerAdView(this@MainActivity, BANNER_AD_UNIT).also { banner ->
+                                    banner.setAdSize(LevelPlayAdSize.BANNER)
+                                    banner.setBannerListener(object : LevelPlayBannerAdViewListener {
+                                        override fun onAdLoaded(adInfo: LevelPlayAdInfo) = Unit
 
-                override fun onInitializationFailed(
-                    error: UnityAds.UnityAdsInitializationError,
-                    message: String
-                ) {
-                    Log.e(TAG, "Unity Ads initialization failed: $error - $message")
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Unity Ads initialization failed: $error - $message",
-                            Toast.LENGTH_LONG
-                        ).show()
+                                        override fun onAdLoadFailed(error: LevelPlayAdError) {
+                                            Log.e(TAG, "LevelPlay banner failed to load: $error")
+                                        }
+                                    })
+                                    unityBannerContainer.addView(banner)
+                                    banner.loadAd()
+                                }
+                                interstitialAd = LevelPlayInterstitialAd(INTERSTITIAL_AD_UNIT).also { ad ->
+                                    ad.setListener(interstitialListener())
+                                }
+                                loadInterstitial()
+                            }
+                        }
+
+                        override fun onInitFailed(error: LevelPlayInitError) {
+                            Log.e(TAG, "LevelPlay initialization failed: $error")
+                            runOnUiThread {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "LevelPlay initialization failed: $error",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
                     }
-                }
-            })
+                )
+            } catch (exception: RuntimeException) {
+                Log.e(TAG, "Unable to initialize LevelPlay", exception)
+                Toast.makeText(this, "LevelPlay could not initialize; ads are unavailable.", Toast.LENGTH_LONG).show()
+            }
         } catch (exception: RuntimeException) {
             Log.e(TAG, "Unable to initialize the main screen", exception)
             Toast.makeText(this, "PulsePing could not start. Please reinstall the app.", Toast.LENGTH_LONG).show()
@@ -180,6 +204,7 @@ class MainActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(refreshTask)
         if (screenInitialized) {
             pulseRadar.setActive(false)
+            pingGraph.setActive(false)
         }
         super.onPause()
     }
@@ -276,72 +301,72 @@ class MainActivity : AppCompatActivity() {
 
     private fun maybeShowTabAd() {
         val now = System.currentTimeMillis()
-        if (isInterstitialReady && now - lastAdShownTime >= INTERSTITIAL_COOLDOWN_MILLIS) {
+        val ad = interstitialAd
+        if (isInterstitialReady && ad?.isAdReady() == true &&
+            now - lastAdShownTime >= INTERSTITIAL_COOLDOWN_MILLIS
+        ) {
             isInterstitialReady = false
-            UnityAds.show(this, "BP_Interstitial_Android", UnityAdsShowOptions(), object : IUnityAdsShowListener {
-                override fun onUnityAdsShowFailure(
-                    placementId: String,
-                    error: UnityAds.UnityAdsShowError,
-                    message: String
-                ) {
-                    Log.e(TAG, "Unity Ads show failed for $placementId: $error - $message")
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Unity Ads show failed for $placementId: $error - $message",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                    loadInterstitial()
-                }
-
-                override fun onUnityAdsShowStart(placementId: String) {
-                    lastAdShownTime = System.currentTimeMillis()
-                    getPreferences(MODE_PRIVATE).edit()
-                        .putLong(KEY_LAST_UNITY_AD, lastAdShownTime)
-                        .apply()
-                }
-
-                override fun onUnityAdsShowClick(placementId: String) = Unit
-
-                override fun onUnityAdsShowComplete(
-                    placementId: String,
-                    state: UnityAds.UnityAdsShowCompletionState
-                ) {
-                    loadInterstitial()
-                }
-            })
+            ad.showAd(this)
+        } else if (!isInterstitialReady && !isInterstitialLoading) {
+            loadInterstitial()
         }
     }
 
     private fun loadInterstitial() {
         if (isInterstitialReady || isInterstitialLoading || isFinishing || isDestroyed) return
+        val ad = interstitialAd ?: return
         isInterstitialLoading = true
-        UnityAds.load("BP_Interstitial_Android", object : IUnityAdsLoadListener {
-            override fun onUnityAdsAdLoaded(loadedPlacementId: String) {
-                runOnUiThread {
-                    isInterstitialReady = true
-                    isInterstitialLoading = false
-                }
-            }
+        ad.loadAd()
+    }
 
-            override fun onUnityAdsFailedToLoad(
-                failedPlacementId: String,
-                error: UnityAds.UnityAdsLoadError,
-                message: String
-            ) {
-                runOnUiThread {
-                    isInterstitialReady = false
-                    isInterstitialLoading = false
-                    Log.e(TAG, "Unity Ads load failed for $failedPlacementId: $error - $message")
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Unity Ads load failed for $failedPlacementId: $error - $message",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
+    private fun interstitialListener() = object : LevelPlayInterstitialAdListener {
+        override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
+            runOnUiThread {
+                isInterstitialReady = true
+                isInterstitialLoading = false
             }
-        })
+        }
+
+        override fun onAdLoadFailed(error: LevelPlayAdError) {
+            runOnUiThread {
+                isInterstitialReady = false
+                isInterstitialLoading = false
+                Log.e(TAG, "LevelPlay interstitial failed to load: $error")
+            }
+        }
+
+        override fun onAdDisplayed(adInfo: LevelPlayAdInfo) {
+            runOnUiThread {
+                lastAdShownTime = System.currentTimeMillis()
+                getPreferences(MODE_PRIVATE).edit()
+                    .putLong(KEY_LAST_UNITY_AD, lastAdShownTime)
+                    .apply()
+            }
+        }
+
+        override fun onAdDisplayFailed(
+            error: LevelPlayAdError,
+            adInfo: LevelPlayAdInfo
+        ) {
+            Log.e(TAG, "LevelPlay interstitial failed to display: $error")
+            runOnUiThread {
+                isInterstitialReady = false
+                isInterstitialLoading = false
+                loadInterstitial()
+            }
+        }
+
+        override fun onAdClosed(adInfo: LevelPlayAdInfo) {
+            runOnUiThread {
+                isInterstitialReady = false
+                isInterstitialLoading = false
+                loadInterstitial()
+            }
+        }
+
+        override fun onAdClicked(adInfo: LevelPlayAdInfo) = Unit
+
+        override fun onAdInfoChanged(adInfo: LevelPlayAdInfo) = Unit
     }
 
     private fun toggleMonitor() {
@@ -385,6 +410,7 @@ class MainActivity : AppCompatActivity() {
     private fun startMonitorService(serviceIntent: Intent) {
         try {
             androidx.core.content.ContextCompat.startForegroundService(this, serviceIntent)
+            maybeRequestBatteryOptimizationExemption()
         } catch (exception: SecurityException) {
             showServiceStartError(exception)
         } catch (exception: IllegalStateException) {
@@ -429,6 +455,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshMonitorState() {
+        if (::suitePages.isInitialized) {
+            val network = DeviceDetector.networkDiagnostics(this)
+            suitePages.updateDiagnostics(
+                network.networkType,
+                network.localIpAddress,
+                preferences.getInt(PingService.KEY_PROBES_SENT, 0),
+                preferences.getInt(PingService.KEY_PROBES_FAILED, 0)
+            )
+        }
+        updateSignalStrength()
         val running = preferences.getBoolean(PingService.KEY_RUNNING, false)
         val paused = preferences.getBoolean(PingService.KEY_PAUSED, false)
         val ping = preferences.getString(PingService.KEY_PING, null)
@@ -447,16 +483,17 @@ class MainActivity : AppCompatActivity() {
 
         serviceStatus.text = when {
             signalDrop -> "●  CONNECTION ISSUE"
-            healthy -> "●  ONLINE"
-            !running -> "●  STANDBY"
+            !running -> "●  IDLE"
             paused -> "●  PAUSED"
-            else -> "●  PROBING"
+            else -> "●  STABILIZER ACTIVE"
         }
         serviceStatus.setTextColor(targetColor)
         animatePingValue(ping)
         pingValue.setTextColor(targetColor)
         jitterValue.text = jitter?.let { "$it ms" } ?: "-- ms"
         lossValue.text = "${"%.1f".format(java.util.Locale.US, loss)}%"
+        probesSentValue.text = preferences.getInt(PingService.KEY_PROBES_SENT, 0).toString()
+        probesFailedValue.text = preferences.getInt(PingService.KEY_PROBES_FAILED, 0).toString()
         logText.text = log?.takeIf { it.isNotBlank() } ?: "Waiting for monitor to start..."
         powerButton.text = if (running) "STOP" else "START"
         powerButton.contentDescription = if (running) "Stop network monitoring" else "Start network monitoring"
@@ -466,6 +503,55 @@ class MainActivity : AppCompatActivity() {
         updateAlertBanner(signalDrop)
         animateSignalColor(targetColor)
         pulseRadar.setActive(running && !paused)
+        pingGraph.setActive(running && !paused)
+    }
+
+    private fun updateSignalStrength() {
+        if (!::signalStrengthValue.isInitialized) return
+        val reading = DeviceDetector.signalStrength(this)
+        val dbm = reading.dbm?.let { " · $it dBm" }.orEmpty()
+        signalStrengthValue.text = "${reading.networkType}  ·  ${reading.quality}$dbm"
+        val colorResource = when (reading.quality) {
+            "EXCELLENT" -> R.color.neon_green
+            "GOOD" -> R.color.crimson
+            "WEAK" -> R.color.danger
+            else -> R.color.text_secondary
+        }
+        signalStrengthValue.setTextColor(getColor(colorResource))
+    }
+
+    private fun maybeRequestBatteryOptimizationExemption() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val powerManager = getSystemService(PowerManager::class.java) ?: return
+        if (powerManager.isIgnoringBatteryOptimizations(packageName) ||
+            getPreferences(MODE_PRIVATE).getBoolean(KEY_BATTERY_PROMPTED, false)
+        ) {
+            return
+        }
+        getPreferences(MODE_PRIVATE).edit().putBoolean(KEY_BATTERY_PROMPTED, true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Allow background monitoring?")
+            .setMessage(
+                "Battery optimization may pause PulsePing while the screen is off. " +
+                    "You can optionally exempt it; this may use more battery and does not guarantee uninterrupted service."
+            )
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Open settings") { _, _ ->
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                    )
+                } catch (exception: ActivityNotFoundException) {
+                    Log.e(TAG, "Battery optimization settings are unavailable", exception)
+                    Toast.makeText(this, "Battery optimization settings are unavailable.", Toast.LENGTH_LONG).show()
+                } catch (exception: SecurityException) {
+                    Log.e(TAG, "Unable to open battery optimization settings", exception)
+                    Toast.makeText(this, "Could not open battery optimization settings.", Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
     }
 
     private fun animatePingValue(ping: String?) {
@@ -580,8 +666,12 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_SENSI = 1
         private const val TAB_TOOLS = 2
         private const val KEY_LAST_UNITY_AD = "last_unity_ad_shown_at"
+        private const val KEY_BATTERY_PROMPTED = "battery_optimization_prompted"
+        private const val LEVELPLAY_APP_KEY = "800451143"
+        private const val BANNER_AD_UNIT = "BP_Banner_Android"
+        private const val INTERSTITIAL_AD_UNIT = "BP_Interstitial_Android"
         private const val INTERSTITIAL_COOLDOWN_MILLIS = 35_000L
-        private const val HIGH_PING_MILLIS = 220L
+        private const val HIGH_PING_MILLIS = 180L
         private const val COLOR_TRANSITION_MILLIS = 260L
         private const val ALERT_FLASH_MILLIS = 450L
     }

@@ -33,6 +33,14 @@ class SuitePages(private val context: Context) {
     private lateinit var refreshSpinner: Spinner
     private lateinit var playstyleSpinner: Spinner
     private lateinit var tierButtons: List<TextView>
+    private lateinit var detectedBadge: TextView
+    private lateinit var resetDeviceButton: Button
+    private lateinit var tierPreview: TextView
+    private lateinit var diagnosticsNetwork: TextView
+    private lateinit var diagnosticsModel: TextView
+    private lateinit var diagnosticsOs: TextView
+    private lateinit var diagnosticsPackets: TextView
+    private val detectedDevice by lazy { DeviceDetector.detect(context) }
     private var selectedTier = TIER_NORMAL
     private var selectedGameMode = FREE_FIRE_MODE
     private var lastDpi: Int? = null
@@ -61,6 +69,24 @@ class SuitePages(private val context: Context) {
     private fun buildSensiPage() {
         val root = content(sensiPage)
         addHeader(root, "SENSI LAB", "BUILD A DEVICE-MATCHED STARTING PROFILE.")
+        detectedBadge = text(
+            "DETECTED: ${detectedDevice.displayName} · ${detectedDevice.ramTier} · ${detectedDevice.refreshRate}",
+            11,
+            R.color.neon_green,
+            true
+        ).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = background(R.color.surface, R.color.neon_green, 12)
+        }
+        root.addView(detectedBadge, matchWrap(dp(46)))
+        resetDeviceButton = button("RESET TO MY PHONE").apply {
+            visibility = View.GONE
+            setOnClickListener {
+                selectDetectedDevice()
+                toast("Sensitivity profile reset to this phone")
+            }
+        }
+        root.addView(resetDeviceButton, matchWrap(dp(48)))
         val profile = card(root)
         profile.addView(text("GAME MODE", 10, R.color.text_secondary, true), matchWrap(dp(22)))
         val modeBar = LinearLayout(context).apply {
@@ -92,6 +118,10 @@ class SuitePages(private val context: Context) {
         )
         ramSpinner = addSelector(profile, "RAM", listOf("2GB", "3GB", "4GB", "6GB", "8GB", "12GB+"))
         refreshSpinner = addSelector(profile, "REFRESH RATE", listOf("60Hz", "90Hz", "120Hz", "144Hz"))
+        profile.addView(
+            text("CURRENT SCREEN DENSITY: ${detectedDevice.densityDpi} DPI", 11, R.color.text_secondary, true),
+            matchWrap(dp(30))
+        )
         playstyleSpinner = addSelector(
             profile,
             "PLAYSTYLE",
@@ -103,7 +133,13 @@ class SuitePages(private val context: Context) {
             )
         )
         listOf(brandSpinner, ramSpinner, refreshSpinner, playstyleSpinner)
-            .forEach { it.onItemSelectedListener = selectorListener { recalculateSensitivity() } }
+            .forEach {
+                it.onItemSelectedListener = selectorListener {
+                    updateDetectedSelection()
+                    recalculateSensitivity()
+                }
+            }
+        selectDetectedDevice()
 
         addSectionTitle(root, "SENSITIVITY INTENSITY")
         val tierCard = card(root)
@@ -134,6 +170,11 @@ class SuitePages(private val context: Context) {
             }
         }
         tierCard.addView(tierBar, matchWrap())
+        tierPreview = text("", 10, R.color.text_primary).apply {
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setPadding(0, dp(8), 0, 0)
+        }
+        tierCard.addView(tierPreview, matchWrap())
 
         addSectionTitle(root, "STARTING SENSITIVITY PROFILE")
         val resultsCard = card(root)
@@ -169,31 +210,7 @@ class SuitePages(private val context: Context) {
 
     private fun recalculateSensitivity() {
         val gameMax = if (selectedGameMode == PUBG_MODE) 300 else 200
-        val tierRange = when (selectedTier) {
-            TIER_HIGH -> if (gameMax == 200) 185..200 else 270..300
-            TIER_LOW -> if (gameMax == 200) 130..155 else 195..232
-            else -> if (gameMax == 200) 160..180 else 240..270
-        }
-        val tierBase = when (selectedTier) {
-            TIER_HIGH -> if (gameMax == 200) 192 else 288
-            TIER_LOW -> if (gameMax == 200) 143 else 215
-            else -> if (gameMax == 200) 170 else 255
-        }
-        val brandAdjustment = when (brandSpinner.selectedItemPosition) {
-            1, 5 -> -2
-            6 -> -1
-            else -> 0
-        }
-        val ramAdjustment = (ramSpinner.selectedItemPosition - 2).coerceIn(-2, 3)
-        val refreshAdjustment = refreshSpinner.selectedItemPosition * 2
-        val playstyleAdjustment = when (playstyleSpinner.selectedItemPosition) {
-            0 -> 4
-            1 -> 2
-            3 -> -5
-            else -> 0
-        }
-        val base = (tierBase + brandAdjustment + ramAdjustment + refreshAdjustment + playstyleAdjustment)
-            .coerceIn(tierRange.first, tierRange.last)
+        val base = sensitivityBase(selectedTier)
         val multipliers = linkedMapOf(
             "General" to 1f,
             "Red Dot" to 0.94f,
@@ -213,12 +230,7 @@ class SuitePages(private val context: Context) {
             animateProgress(bar, value)
             valueText?.text = value.toString()
         }
-        val dpi = (when (selectedTier) {
-            TIER_HIGH -> 620
-            TIER_LOW -> 440
-            else -> 530
-        } + refreshSpinner.selectedItemPosition * 15 + ramSpinner.selectedItemPosition * 4)
-            .coerceIn(400, 720)
+        val dpi = recommendedDpi(selectedTier)
         val fire = (when (selectedTier) {
             TIER_HIGH -> 48
             TIER_LOW -> 55
@@ -233,6 +245,81 @@ class SuitePages(private val context: Context) {
         }
         lastDpi = dpi
         lastFireSize = fire
+        updateTierPreview(multipliers)
+    }
+
+    private fun sensitivityBase(tier: String): Int {
+        val gameMax = if (selectedGameMode == PUBG_MODE) 300 else 200
+        val range = when (tier) {
+            TIER_HIGH -> if (gameMax == 200) 185..200 else 270..300
+            TIER_LOW -> if (gameMax == 200) 130..155 else 195..232
+            else -> if (gameMax == 200) 160..180 else 240..270
+        }
+        val base = when (tier) {
+            TIER_HIGH -> if (gameMax == 200) 192 else 288
+            TIER_LOW -> if (gameMax == 200) 143 else 215
+            else -> if (gameMax == 200) 170 else 255
+        }
+        val brandAdjustment = when (brandSpinner.selectedItemPosition) {
+            1, 5 -> -2
+            6 -> -1
+            else -> 0
+        }
+        val ramAdjustment = (ramSpinner.selectedItemPosition - 2).coerceIn(-2, 3)
+        val refreshAdjustment = refreshSpinner.selectedItemPosition * 2
+        val playstyleAdjustment = when (playstyleSpinner.selectedItemPosition) {
+            0 -> 4
+            1 -> 2
+            3 -> -5
+            else -> 0
+        }
+        return (base + brandAdjustment + ramAdjustment + refreshAdjustment + playstyleAdjustment)
+            .coerceIn(range.first, range.last)
+    }
+
+    private fun recommendedDpi(tier: String): Int {
+        val tierAdjustment = when (tier) {
+            TIER_HIGH -> 24
+            TIER_LOW -> -24
+            else -> 0
+        }
+        return (detectedDevice.densityDpi + tierAdjustment +
+            refreshSpinner.selectedItemPosition * 6 + (ramSpinner.selectedItemPosition - 2) * 4)
+            .coerceIn(320, 720)
+    }
+
+    private fun updateTierPreview(multipliers: Map<String, Float>) {
+        if (!::tierPreview.isInitialized) return
+        val gameMax = if (selectedGameMode == PUBG_MODE) 300 else 200
+        val tierLabels = listOf(
+            TIER_HIGH to "HIGH",
+            TIER_NORMAL to "NORMAL",
+            TIER_LOW to "LOW"
+        )
+        tierPreview.text = tierLabels.joinToString("\n") { (tier, label) ->
+            val base = sensitivityBase(tier)
+            val values = multipliers.values.map { (base * it).roundToInt().coerceIn(0, gameMax) }
+            "$label · G ${values[0]} · R ${values[1]} · 2x ${values[2]} · 4x ${values[3]} · S ${values[4]} · F ${values[5]} · DPI ${recommendedDpi(tier)}"
+        }
+    }
+
+    private fun selectDetectedDevice() {
+        brandSpinner.setSelection(DeviceDetector.brandPosition(detectedDevice.manufacturer))
+        ramSpinner.setSelection(listOf("2GB", "3GB", "4GB", "6GB", "8GB", "12GB+")
+            .indexOf(detectedDevice.ramTier).coerceAtLeast(0))
+        refreshSpinner.setSelection(listOf("60Hz", "90Hz", "120Hz", "144Hz")
+            .indexOf(detectedDevice.refreshRate).coerceAtLeast(0))
+        updateDetectedSelection()
+        recalculateSensitivity()
+    }
+
+    private fun updateDetectedSelection() {
+        if (!::resetDeviceButton.isInitialized) return
+        val matchesDetectedDevice =
+            brandSpinner.selectedItemPosition == DeviceDetector.brandPosition(detectedDevice.manufacturer) &&
+                ramSpinner.selectedItem?.toString() == detectedDevice.ramTier &&
+                refreshSpinner.selectedItem?.toString() == detectedDevice.refreshRate
+        resetDeviceButton.visibility = if (matchesDetectedDevice) View.GONE else View.VISIBLE
     }
 
     private fun animateMetric(
@@ -346,6 +433,14 @@ class SuitePages(private val context: Context) {
     private fun buildToolsPage() {
         val root = content(toolsPage)
         addHeader(root, "PRO TOOLS", "YOUR PRE-MATCH EDGE STARTS HERE")
+        addSectionTitle(root, "DEVICE & NETWORK DIAGNOSTICS")
+        val diagnostics = card(root)
+        diagnosticsNetwork = text("Network: Checking…", 12, R.color.text_primary, true)
+        diagnosticsModel = text("Device: ${detectedDevice.displayName}", 12, R.color.text_primary)
+        diagnosticsOs = text("OS: ${detectedDevice.osVersion}", 12, R.color.text_primary)
+        diagnosticsPackets = text("Transport probes: 0 · Failed: 0", 12, R.color.neon_green, true)
+        listOf(diagnosticsNetwork, diagnosticsModel, diagnosticsOs, diagnosticsPackets)
+            .forEach { diagnostics.addView(it, matchWrap(dp(28))) }
         addSectionTitle(root, "ESPORTS NICKNAME GENERATOR")
         val namesCard = card(root)
         val names = listOf(
@@ -417,6 +512,17 @@ class SuitePages(private val context: Context) {
             12,
             R.color.text_secondary
         ), matchWrap(dp(58)))
+    }
+
+    fun updateDiagnostics(
+        networkType: String,
+        localIpAddress: String,
+        probesSent: Int,
+        probesFailed: Int
+    ) {
+        if (!::diagnosticsNetwork.isInitialized) return
+        diagnosticsNetwork.text = "Network: $networkType · $localIpAddress"
+        diagnosticsPackets.text = "Transport probes: $probesSent · Failed: $probesFailed"
     }
 
     private fun addHeader(parent: LinearLayout, title: String, subtitle: String) {
