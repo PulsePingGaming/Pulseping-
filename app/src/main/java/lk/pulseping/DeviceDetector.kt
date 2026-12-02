@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.telephony.TelephonyManager
 import android.view.WindowManager
 
 data class DeviceProfile(
@@ -114,21 +115,25 @@ object DeviceDetector {
             null
         }
         val networkType = when {
-            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "WI-FI"
-            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "MOBILE DATA"
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true ->
+                cellularNetworkType(context)
             capabilities != null -> "NETWORK"
             else -> "OFFLINE"
         }
         val isWifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val hasInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         val capabilityStrength = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             capabilities?.signalStrength?.takeIf {
-                it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED
+                it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED && !it.isInvalidSignalStrength()
             }
         } else {
             null
         }
-        val dbm = capabilityStrength ?: if (isWifi) wifiRssi(context) else null
+        val dbm = capabilityStrength
+            ?: if (isWifi) wifiRssi(context) else cellularDbm(context)
         val quality = when {
+            dbm == null && hasInternet -> "CONNECTED"
             dbm == null -> "UNAVAILABLE"
             dbm >= -70 -> "EXCELLENT"
             dbm >= -85 -> "GOOD"
@@ -137,13 +142,54 @@ object DeviceDetector {
         return SignalReading(networkType, quality, dbm)
     }
 
+    private fun cellularNetworkType(context: Context): String {
+        val networkType = try {
+            context.getSystemService(TelephonyManager::class.java)?.dataNetworkType
+        } catch (_: SecurityException) {
+            null
+        }
+        return when (networkType) {
+            TelephonyManager.NETWORK_TYPE_NR -> "5G"
+            TelephonyManager.NETWORK_TYPE_LTE_CA -> "4.5G LTE"
+            TelephonyManager.NETWORK_TYPE_LTE -> "4G"
+            TelephonyManager.NETWORK_TYPE_GPRS,
+            TelephonyManager.NETWORK_TYPE_EDGE,
+            TelephonyManager.NETWORK_TYPE_CDMA,
+            TelephonyManager.NETWORK_TYPE_1xRTT,
+            TelephonyManager.NETWORK_TYPE_IDEN,
+            TelephonyManager.NETWORK_TYPE_GSM -> "2G"
+            TelephonyManager.NETWORK_TYPE_UMTS,
+            TelephonyManager.NETWORK_TYPE_EVDO_0,
+            TelephonyManager.NETWORK_TYPE_EVDO_A,
+            TelephonyManager.NETWORK_TYPE_HSDPA,
+            TelephonyManager.NETWORK_TYPE_HSUPA,
+            TelephonyManager.NETWORK_TYPE_HSPA,
+            TelephonyManager.NETWORK_TYPE_EVDO_B,
+            TelephonyManager.NETWORK_TYPE_EHRPD,
+            TelephonyManager.NETWORK_TYPE_HSPAP -> "3G"
+            else -> "4G/5G"
+        }
+    }
+
+    private fun cellularDbm(context: Context): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return try {
+            context.getSystemService(TelephonyManager::class.java)
+                ?.signalStrength
+                ?.dbm
+                ?.takeUnless { it.isInvalidSignalStrength() }
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     private fun wifiRssi(context: Context): Int? {
         return try {
             @Suppress("DEPRECATION")
             context.getSystemService(WifiManager::class.java)
                 ?.connectionInfo
                 ?.rssi
-                ?.takeIf { it != -127 }
+                ?.takeUnless { it.isInvalidSignalStrength() }
         } catch (_: SecurityException) {
             null
         }
@@ -160,4 +206,9 @@ object DeviceDetector {
             else -> "12GB+"
         }
     }
+
+    private fun Int.isInvalidSignalStrength(): Boolean =
+        this == INVALID_SIGNAL_STRENGTH || this == Int.MAX_VALUE
+
+    private const val INVALID_SIGNAL_STRENGTH = -127
 }

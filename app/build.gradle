@@ -58,5 +58,6 @@ dependencies {
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.0.21'
     implementation 'com.unity3d.ads-mediation:mediation-sdk:8.5.0'
     implementation 'com.unity3d.ads-mediation:unityads-adapter:4.3.45'
+    implementation 'com.unity3d.ads:unity-ads:4.12.5'
     implementation 'com.google.android.gms:play-services-ads-identifier:18.1.0'
 }

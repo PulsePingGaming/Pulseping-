@@ -68,8 +68,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cyberBackground: CyberBackgroundView
     private lateinit var unityBannerContainer: RelativeLayout
     private lateinit var signalStrengthValue: TextView
-    private var bannerView: LevelPlayBannerAdView? = null
+    private var bannerAdView: LevelPlayBannerAdView? = null
     private var interstitialAd: LevelPlayInterstitialAd? = null
+    private var interstitialRetryRunnable: Runnable? = null
+    private var interstitialRetryDelayMillis = INTERSTITIAL_RETRY_INITIAL_MILLIS
     private lateinit var tabContent: android.widget.FrameLayout
     private lateinit var suitePages: SuitePages
     private var selectedTab = TAB_PINGER
@@ -176,7 +178,7 @@ class MainActivity : AppCompatActivity() {
                         override fun onInitSuccess(configuration: LevelPlayConfiguration) {
                             runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
-                                bannerView = LevelPlayBannerAdView(this@MainActivity, BANNER_AD_UNIT).also { banner ->
+                                bannerAdView = LevelPlayBannerAdView(this@MainActivity, BANNER_AD_UNIT).also { banner ->
                                     banner.setAdSize(LevelPlayAdSize.BANNER)
                                     banner.setBannerListener(object : LevelPlayBannerAdViewListener {
                                         override fun onAdLoaded(adInfo: LevelPlayAdInfo) = Unit
@@ -197,19 +199,11 @@ class MainActivity : AppCompatActivity() {
 
                         override fun onInitFailed(error: LevelPlayInitError) {
                             Log.e(TAG, "LevelPlay initialization failed: $error")
-                            runOnUiThread {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "LevelPlay initialization failed: $error",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
                         }
                     }
                 )
             } catch (exception: RuntimeException) {
                 Log.e(TAG, "Unable to initialize LevelPlay", exception)
-                Toast.makeText(this, "LevelPlay could not initialize; ads are unavailable.", Toast.LENGTH_LONG).show()
             }
         } catch (exception: RuntimeException) {
             Log.e(TAG, "Unable to initialize the main screen", exception)
@@ -237,8 +231,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        bannerView?.destroy()
-        bannerView = null
+        interstitialRetryRunnable?.let(uiHandler::removeCallbacks)
+        interstitialRetryRunnable = null
+        bannerAdView?.destroy()
+        bannerAdView = null
         super.onDestroy()
     }
 
@@ -350,16 +346,29 @@ class MainActivity : AppCompatActivity() {
         ) {
             isInterstitialReady = false
             ad.showAd(this)
-        } else if (!isInterstitialReady && !isInterstitialLoading) {
+        } else if (!isInterstitialReady && !isInterstitialLoading && interstitialRetryRunnable == null) {
             loadInterstitial()
         }
     }
 
     private fun loadInterstitial() {
         if (isInterstitialReady || isInterstitialLoading || isFinishing || isDestroyed) return
+        interstitialRetryRunnable?.let(uiHandler::removeCallbacks)
+        interstitialRetryRunnable = null
         val ad = interstitialAd ?: return
         isInterstitialLoading = true
         ad.loadAd()
+    }
+
+    private fun scheduleInterstitialReload() {
+        if (isFinishing || isDestroyed || interstitialRetryRunnable != null) return
+        val delayMillis = interstitialRetryDelayMillis
+        interstitialRetryDelayMillis = (interstitialRetryDelayMillis * 2)
+            .coerceAtMost(INTERSTITIAL_RETRY_MAX_MILLIS)
+        interstitialRetryRunnable = Runnable {
+            interstitialRetryRunnable = null
+            loadInterstitial()
+        }.also { uiHandler.postDelayed(it, delayMillis) }
     }
 
     private fun interstitialListener() = object : LevelPlayInterstitialAdListener {
@@ -367,6 +376,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 isInterstitialReady = true
                 isInterstitialLoading = false
+                interstitialRetryDelayMillis = INTERSTITIAL_RETRY_INITIAL_MILLIS
             }
         }
 
@@ -375,6 +385,7 @@ class MainActivity : AppCompatActivity() {
                 isInterstitialReady = false
                 isInterstitialLoading = false
                 Log.e(TAG, "LevelPlay interstitial failed to load: $error")
+                scheduleInterstitialReload()
             }
         }
 
@@ -395,7 +406,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 isInterstitialReady = false
                 isInterstitialLoading = false
-                loadInterstitial()
+                scheduleInterstitialReload()
             }
         }
 
@@ -403,7 +414,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 isInterstitialReady = false
                 isInterstitialLoading = false
-                loadInterstitial()
+                scheduleInterstitialReload()
             }
         }
 
@@ -720,10 +731,12 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_TOOLS = 2
         private const val KEY_LAST_UNITY_AD = "last_unity_ad_shown_at"
         private const val KEY_BATTERY_PROMPTED = "battery_optimization_prompted"
-        private const val LEVELPLAY_APP_KEY = "800451143"
-        private const val BANNER_AD_UNIT = "BP_Banner_Android"
-        private const val INTERSTITIAL_AD_UNIT = "BP_Interstitial_Android"
+        private const val LEVELPLAY_APP_KEY = "2a1e63d85"
+        private const val BANNER_AD_UNIT = "gtd94chrudkigc4l"
+        private const val INTERSTITIAL_AD_UNIT = "dmwv9owsps1fvzhv"
         private const val INTERSTITIAL_COOLDOWN_MILLIS = 35_000L
+        private const val INTERSTITIAL_RETRY_INITIAL_MILLIS = 1_000L
+        private const val INTERSTITIAL_RETRY_MAX_MILLIS = 60_000L
         private const val HIGH_PING_MILLIS = 180L
         private const val COLOR_TRANSITION_MILLIS = 260L
         private const val ALERT_FLASH_MILLIS = 450L
