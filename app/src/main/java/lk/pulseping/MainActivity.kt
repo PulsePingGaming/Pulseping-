@@ -178,26 +178,26 @@ class MainActivity : AppCompatActivity() {
                         override fun onInitSuccess(configuration: LevelPlayConfiguration) {
                             runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
-                                val banner = LevelPlayBannerAdView(this@MainActivity, BANNER_AD_UNIT).also { banner ->
-                                    banner.setAdSize(LevelPlayAdSize.BANNER)
-                                    banner.setBannerListener(object : LevelPlayBannerAdViewListener {
-                                        override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
-                                            runOnUiThread {
-                                                unityBannerContainer.visibility = View.VISIBLE
-                                            }
+                                bannerAdView = LevelPlayBannerAdView(this@MainActivity, BANNER_AD_UNIT)
+                                val banner = bannerAdView ?: return@runOnUiThread
+                                banner.setAdSize(LevelPlayAdSize.BANNER)
+                                banner.setBannerListener(object : LevelPlayBannerAdViewListener {
+                                    override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
+                                        runOnUiThread {
+                                            unityBannerContainer.visibility = View.VISIBLE
                                         }
+                                    }
 
-                                        override fun onAdLoadFailed(error: LevelPlayAdError) {
-                                            Log.e(TAG, "LevelPlay banner failed to load: $error")
-                                        }
-                                    })
-                                }
-                                bannerAdView = banner
+                                    override fun onAdLoadFailed(error: LevelPlayAdError) {
+                                        Log.e(TAG, "LevelPlay banner failed to load: $error")
+                                    }
+                                })
+                                unityBannerContainer.removeAllViews()
                                 unityBannerContainer.addView(
                                     banner,
                                     RelativeLayout.LayoutParams(
                                         RelativeLayout.LayoutParams.MATCH_PARENT,
-                                        (50 * resources.displayMetrics.density).toInt()
+                                        RelativeLayout.LayoutParams.MATCH_PARENT
                                     )
                                 )
                                 banner.loadAd()
@@ -225,6 +225,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        bannerAdView?.resumeAutoRefresh()
         if (screenInitialized) {
             cyberBackground.setActive(true)
             uiHandler.post(refreshTask)
@@ -232,6 +233,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        bannerAdView?.pauseAutoRefresh()
         uiHandler.removeCallbacks(refreshTask)
         if (screenInitialized) {
             pulseRadar.setActive(false)

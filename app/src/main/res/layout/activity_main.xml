@@ -430,8 +430,8 @@
     <RelativeLayout
         android:id="@+id/unityBannerContainer"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:minHeight="50dp"
+        android:layout_height="52dp"
+        android:visibility="visible"
         android:gravity="center" />
 
     <LinearLayout
