@@ -178,18 +178,29 @@ class MainActivity : AppCompatActivity() {
                         override fun onInitSuccess(configuration: LevelPlayConfiguration) {
                             runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
-                                bannerAdView = LevelPlayBannerAdView(this@MainActivity, BANNER_AD_UNIT).also { banner ->
+                                val banner = LevelPlayBannerAdView(this@MainActivity, BANNER_AD_UNIT).also { banner ->
                                     banner.setAdSize(LevelPlayAdSize.BANNER)
                                     banner.setBannerListener(object : LevelPlayBannerAdViewListener {
-                                        override fun onAdLoaded(adInfo: LevelPlayAdInfo) = Unit
+                                        override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
+                                            runOnUiThread {
+                                                unityBannerContainer.visibility = View.VISIBLE
+                                            }
+                                        }
 
                                         override fun onAdLoadFailed(error: LevelPlayAdError) {
                                             Log.e(TAG, "LevelPlay banner failed to load: $error")
                                         }
                                     })
-                                    unityBannerContainer.addView(banner)
-                                    banner.loadAd()
                                 }
+                                bannerAdView = banner
+                                unityBannerContainer.addView(
+                                    banner,
+                                    RelativeLayout.LayoutParams(
+                                        RelativeLayout.LayoutParams.MATCH_PARENT,
+                                        (50 * resources.displayMetrics.density).toInt()
+                                    )
+                                )
+                                banner.loadAd()
                                 interstitialAd = LevelPlayInterstitialAd(INTERSTITIAL_AD_UNIT).also { ad ->
                                     ad.setListener(interstitialListener())
                                 }
