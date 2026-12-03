@@ -27,8 +27,7 @@ data class NetworkDiagnostics(
 
 data class SignalReading(
     val networkType: String,
-    val quality: String,
-    val dbm: Int?
+    val quality: String
 )
 
 object DeviceDetector {
@@ -114,32 +113,26 @@ object DeviceDetector {
         } else {
             null
         }
+        val isWifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val isCellular = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val hasInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         val networkType = when {
-            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
-            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true ->
-                cellularNetworkType(context)
+            isWifi -> "WI-FI"
+            isCellular && hasInternet -> "4G/5G"
+            isCellular -> cellularNetworkType(context)
             capabilities != null -> "NETWORK"
             else -> "OFFLINE"
         }
-        val isWifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        val hasInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-        val capabilityStrength = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            capabilities?.signalStrength?.takeIf {
-                it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED && !it.isInvalidSignalStrength()
-            }
+        val quality = if (hasInternet && (isWifi || isCellular)) {
+            "CONNECTED"
+        } else if (isWifi) {
+            wifiRssi(context).toWifiSignalQuality()
+        } else if (isCellular) {
+            cellularSignalLevel(context).toSignalQuality()
         } else {
-            null
+            "UNAVAILABLE"
         }
-        val dbm = capabilityStrength
-            ?: if (isWifi) wifiRssi(context) else cellularDbm(context)
-        val quality = when {
-            dbm == null && hasInternet -> "CONNECTED"
-            dbm == null -> "UNAVAILABLE"
-            dbm >= -70 -> "EXCELLENT"
-            dbm >= -85 -> "GOOD"
-            else -> "WEAK"
-        }
-        return SignalReading(networkType, quality, dbm)
+        return SignalReading(networkType, quality)
     }
 
     private fun cellularNetworkType(context: Context): String {
@@ -150,7 +143,7 @@ object DeviceDetector {
         }
         return when (networkType) {
             TelephonyManager.NETWORK_TYPE_NR -> "5G"
-            TelephonyManager.NETWORK_TYPE_LTE_CA -> "4.5G LTE"
+            19 -> "4.5G LTE"
             TelephonyManager.NETWORK_TYPE_LTE -> "4G"
             TelephonyManager.NETWORK_TYPE_GPRS,
             TelephonyManager.NETWORK_TYPE_EDGE,
@@ -171,13 +164,12 @@ object DeviceDetector {
         }
     }
 
-    private fun cellularDbm(context: Context): Int? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+    private fun cellularSignalLevel(context: Context): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
         return try {
             context.getSystemService(TelephonyManager::class.java)
                 ?.signalStrength
-                ?.dbm
-                ?.takeUnless { it.isInvalidSignalStrength() }
+                ?.level
         } catch (_: SecurityException) {
             null
         }
@@ -205,6 +197,20 @@ object DeviceDetector {
             gigabytes < 10.0 -> "8GB"
             else -> "12GB+"
         }
+    }
+
+    private fun Int?.toSignalQuality(): String = when (this) {
+        4 -> "EXCELLENT"
+        3 -> "GOOD"
+        1, 2 -> "WEAK"
+        else -> "UNAVAILABLE"
+    }
+
+    private fun Int?.toWifiSignalQuality(): String = when {
+        this == null || this.isInvalidSignalStrength() -> "UNAVAILABLE"
+        this >= -70 -> "EXCELLENT"
+        this >= -85 -> "GOOD"
+        else -> "WEAK"
     }
 
     private fun Int.isInvalidSignalStrength(): Boolean =

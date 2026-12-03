@@ -570,11 +570,11 @@ class MainActivity : AppCompatActivity() {
     private fun updateSignalStrength() {
         if (!::signalStrengthValue.isInitialized) return
         val reading = DeviceDetector.signalStrength(this)
-        val dbm = reading.dbm?.let { " · $it dBm" }.orEmpty()
-        signalStrengthValue.text = "${reading.networkType}  ·  ${reading.quality}$dbm"
+        signalStrengthValue.text = "${reading.networkType} · ${reading.quality}"
         val colorResource = when (reading.quality) {
             "EXCELLENT" -> R.color.neon_green
             "GOOD" -> R.color.crimson
+            "CONNECTED" -> R.color.neon_green
             "WEAK" -> R.color.danger
             else -> R.color.text_secondary
         }
