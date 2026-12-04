@@ -43,7 +43,7 @@ jobs:
           gradle-version: "8.9"
 
       - name: Build release APK and bundle
-        run: gradle --no-daemon :app:assembleRelease :app:bundleRelease
+        run: ./gradlew --no-daemon assembleRelease :app:bundleRelease
 
       - name: Build debug APK when release secrets are unavailable
         if: github.event_name == 'pull_request' && (env.PULSEPING_RELEASE_KEYSTORE_BASE64 == '' || env.PULSEPING_RELEASE_STORE_PASSWORD == '' || env.PULSEPING_RELEASE_KEY_PASSWORD == '')
@@ -55,13 +55,11 @@ jobs:
           PULSEPING_RELEASE_KEY_ALIAS: ""
         run: gradle --no-daemon :app:assembleDebug
 
-      - name: Upload signed release APK and AAB
+      - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-release
-          path: |
-            app/build/outputs/apk/release/app-release.apk
-            app/build/outputs/bundle/release/app-release.aab
+          name: app-release-apk
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
       - name: Upload debug APK for pull requests without release secrets
