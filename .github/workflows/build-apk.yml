@@ -12,20 +12,23 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      PULSEPING_RELEASE_KEYSTORE_BASE64: ${{ secrets.PULSEPING_RELEASE_KEYSTORE_BASE64 }}
+      PULSEPING_RELEASE_STORE_PASSWORD: ${{ secrets.PULSEPING_RELEASE_STORE_PASSWORD }}
+      PULSEPING_RELEASE_KEY_PASSWORD: ${{ secrets.PULSEPING_RELEASE_KEY_PASSWORD }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Generate temporary release keystore
+      - name: Restore persistent release keystore
+        if: env.PULSEPING_RELEASE_KEYSTORE_BASE64 != '' && env.PULSEPING_RELEASE_STORE_PASSWORD != '' && env.PULSEPING_RELEASE_KEY_PASSWORD != ''
         run: |
-          store_password="$(openssl rand -hex 24)"
-          key_password="$(openssl rand -hex 24)"
-          keytool -genkeypair -v -keystore app/release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias pulseping -storepass "$store_password" -keypass "$key_password" -dname "CN=PulsePing,O=PulsePing,C=LK"
+          printf '%s' "$PULSEPING_RELEASE_KEYSTORE_BASE64" | base64 --decode > app/release.jks
+          chmod 600 app/release.jks
+          keytool -list -keystore app/release.jks -alias pulseping -storepass "$PULSEPING_RELEASE_STORE_PASSWORD"
           {
             echo "PULSEPING_RELEASE_STORE_FILE=release.jks"
-            echo "PULSEPING_RELEASE_STORE_PASSWORD=$store_password"
             echo "PULSEPING_RELEASE_KEY_ALIAS=pulseping"
-            echo "PULSEPING_RELEASE_KEY_PASSWORD=$key_password"
           } >> "$GITHUB_ENV"
 
       - name: Set up Java
@@ -39,14 +42,40 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Require release signing secrets
+        if: github.event_name != 'pull_request' && (env.PULSEPING_RELEASE_KEYSTORE_BASE64 == '' || env.PULSEPING_RELEASE_STORE_PASSWORD == '' || env.PULSEPING_RELEASE_KEY_PASSWORD == '')
+        run: |
+          echo "::error::Configure PULSEPING_RELEASE_KEYSTORE_BASE64, PULSEPING_RELEASE_STORE_PASSWORD, and PULSEPING_RELEASE_KEY_PASSWORD repository secrets."
+          exit 1
+
       - name: Build release APK and bundle
+        if: env.PULSEPING_RELEASE_KEYSTORE_BASE64 != '' && env.PULSEPING_RELEASE_STORE_PASSWORD != '' && env.PULSEPING_RELEASE_KEY_PASSWORD != ''
         run: gradle --no-daemon :app:assembleRelease :app:bundleRelease
 
+      - name: Build debug APK when release secrets are unavailable
+        if: github.event_name == 'pull_request' && (env.PULSEPING_RELEASE_KEYSTORE_BASE64 == '' || env.PULSEPING_RELEASE_STORE_PASSWORD == '' || env.PULSEPING_RELEASE_KEY_PASSWORD == '')
+        env:
+          PULSEPING_RELEASE_KEYSTORE_BASE64: ""
+          PULSEPING_RELEASE_STORE_PASSWORD: ""
+          PULSEPING_RELEASE_KEY_PASSWORD: ""
+          PULSEPING_RELEASE_STORE_FILE: ""
+          PULSEPING_RELEASE_KEY_ALIAS: ""
+        run: gradle --no-daemon :app:assembleDebug
+
       - name: Upload signed release APK and AAB
+        if: env.PULSEPING_RELEASE_KEYSTORE_BASE64 != '' && env.PULSEPING_RELEASE_STORE_PASSWORD != '' && env.PULSEPING_RELEASE_KEY_PASSWORD != ''
         uses: actions/upload-artifact@v4
         with:
           name: PulsePing-Release
           path: |
             app/build/outputs/apk/release/app-release.apk
             app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+
+      - name: Upload debug APK for pull requests without release secrets
+        if: github.event_name == 'pull_request' && (env.PULSEPING_RELEASE_KEYSTORE_BASE64 == '' || env.PULSEPING_RELEASE_STORE_PASSWORD == '' || env.PULSEPING_RELEASE_KEY_PASSWORD == '')
+        uses: actions/upload-artifact@v4
+        with:
+          name: PulsePing-Debug
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
