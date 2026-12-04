@@ -1,19 +1,16 @@
 package lk.pulseping
 
 import android.Manifest
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
-import android.provider.Settings
 import android.util.Log
 import android.util.Patterns
 import android.view.View
@@ -22,22 +19,20 @@ import android.animation.ValueAnimator
 import android.animation.ObjectAnimator
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.EditText
-import android.widget.RelativeLayout
+import android.widget.FrameLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
-import androidx.core.graphics.drawable.DrawableCompat
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.appcompat.app.AppCompatActivity
 import com.unity3d.mediation.LevelPlay
+import com.unity3d.mediation.LevelPlayAdSize
 import com.unity3d.mediation.LevelPlayAdError
 import com.unity3d.mediation.LevelPlayAdInfo
-import com.unity3d.mediation.LevelPlayAdSize
 import com.unity3d.mediation.LevelPlayConfiguration
 import com.unity3d.mediation.LevelPlayInitError
 import com.unity3d.mediation.LevelPlayInitListener
@@ -49,7 +44,8 @@ import com.unity3d.mediation.interstitial.LevelPlayInterstitialAdListener
 
 class MainActivity : AppCompatActivity() {
     private lateinit var preferences: SharedPreferences
-    private lateinit var powerButton: Button
+    private lateinit var powerButton: PulseCoreView
+    private lateinit var unityBannerContainer: FrameLayout
     private lateinit var serviceStatus: TextView
     private lateinit var pingValue: TextView
     private lateinit var jitterValue: TextView
@@ -66,9 +62,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var reactorOuterRing: SegmentedReactorRingView
     private lateinit var reactorInnerRing: SegmentedReactorRingView
     private lateinit var cyberBackground: CyberBackgroundView
-    private lateinit var unityBannerContainer: RelativeLayout
     private lateinit var signalStrengthValue: TextView
     private var bannerAdView: LevelPlayBannerAdView? = null
+    private var bannerRetryRunnable: Runnable? = null
     private var interstitialAd: LevelPlayInterstitialAd? = null
     private var interstitialRetryRunnable: Runnable? = null
     private var interstitialRetryDelayMillis = INTERSTITIAL_RETRY_INITIAL_MILLIS
@@ -81,10 +77,23 @@ class MainActivity : AppCompatActivity() {
     private var colorAnimator: ValueAnimator? = null
     private var alertAnimator: ObjectAnimator? = null
     private var pendingServiceIntent: Intent? = null
+    private var pendingVpnServiceIntent: Intent? = null
     private var screenInitialized = false
     private var isInterstitialReady = false
     private var isInterstitialLoading = false
     private var lastAdShownTime = 0L
+    private val vpnConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val serviceIntent = pendingVpnServiceIntent
+        pendingVpnServiceIntent = null
+        if (result.resultCode == RESULT_OK && serviceIntent != null) {
+            startMonitorAndVpnServices(serviceIntent)
+        } else if (serviceIntent != null) {
+            Toast.makeText(this, "VPN permission is required to start the DNS stabilizer.", Toast.LENGTH_LONG)
+                .show()
+        }
+    }
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val refreshTask = object : Runnable {
@@ -170,6 +179,9 @@ class MainActivity : AppCompatActivity() {
             }
             refreshMonitorState()
             screenInitialized = true
+            if (intent.getBooleanExtra(EXTRA_START_FROM_TILE, false)) {
+                uiHandler.post { if (!isFinishing) toggleMonitor() }
+            }
             try {
                 LevelPlay.init(
                     this,
@@ -178,29 +190,7 @@ class MainActivity : AppCompatActivity() {
                         override fun onInitSuccess(configuration: LevelPlayConfiguration) {
                             runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
-                                bannerAdView = LevelPlayBannerAdView(this@MainActivity, BANNER_AD_UNIT)
-                                val banner = bannerAdView ?: return@runOnUiThread
-                                banner.setAdSize(LevelPlayAdSize.BANNER)
-                                banner.setBannerListener(object : LevelPlayBannerAdViewListener {
-                                    override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
-                                        runOnUiThread {
-                                            unityBannerContainer.visibility = View.VISIBLE
-                                        }
-                                    }
-
-                                    override fun onAdLoadFailed(error: LevelPlayAdError) {
-                                        Log.e(TAG, "LevelPlay banner failed to load: $error")
-                                    }
-                                })
-                                unityBannerContainer.removeAllViews()
-                                unityBannerContainer.addView(
-                                    banner,
-                                    RelativeLayout.LayoutParams(
-                                        RelativeLayout.LayoutParams.MATCH_PARENT,
-                                        RelativeLayout.LayoutParams.MATCH_PARENT
-                                    )
-                                )
-                                banner.loadAd()
+                                initializeBannerAd()
                                 interstitialAd = LevelPlayInterstitialAd(INTERSTITIAL_AD_UNIT).also { ad ->
                                     ad.setListener(interstitialListener())
                                 }
@@ -244,10 +234,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        interstitialRetryRunnable?.let(uiHandler::removeCallbacks)
-        interstitialRetryRunnable = null
+        bannerRetryRunnable?.let(uiHandler::removeCallbacks)
+        bannerRetryRunnable = null
         bannerAdView?.destroy()
         bannerAdView = null
+        interstitialRetryRunnable?.let(uiHandler::removeCallbacks)
+        interstitialRetryRunnable = null
         super.onDestroy()
     }
 
@@ -348,13 +340,13 @@ class MainActivity : AppCompatActivity() {
                 getColor(if (index == tab) R.color.crimson else R.color.text_secondary)
             )
         }
-        if (tab == TAB_SENSI || tab == TAB_TOOLS) maybeShowTabAd()
+        if (tab == TAB_SENSI || tab == TAB_TOOLS) maybeShowInterstitial()
     }
 
-    private fun maybeShowTabAd() {
+    private fun maybeShowInterstitial() {
         val now = System.currentTimeMillis()
         val ad = interstitialAd
-        if (isInterstitialReady && ad?.isAdReady() == true &&
+        if (ad?.isAdReady() == true &&
             now - lastAdShownTime >= INTERSTITIAL_COOLDOWN_MILLIS
         ) {
             isInterstitialReady = false
@@ -362,6 +354,42 @@ class MainActivity : AppCompatActivity() {
         } else if (!isInterstitialReady && !isInterstitialLoading && interstitialRetryRunnable == null) {
             loadInterstitial()
         }
+    }
+
+    private fun initializeBannerAd() {
+        bannerRetryRunnable?.let(uiHandler::removeCallbacks)
+        bannerRetryRunnable = null
+        bannerAdView?.destroy()
+        val banner = LevelPlayBannerAdView(this, BANNER_AD_UNIT)
+        bannerAdView = banner
+        banner.setAdSize(LevelPlayAdSize.BANNER)
+        banner.setBannerListener(object : LevelPlayBannerAdViewListener {
+            override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
+                runOnUiThread { unityBannerContainer.visibility = View.VISIBLE }
+            }
+
+            override fun onAdLoadFailed(error: LevelPlayAdError) {
+                Log.e(TAG, "LevelPlay banner failed to load: $error")
+                runOnUiThread { scheduleBannerRetry() }
+            }
+        })
+        unityBannerContainer.removeAllViews()
+        unityBannerContainer.addView(
+            banner,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        banner.loadAd()
+    }
+
+    private fun scheduleBannerRetry() {
+        if (isFinishing || isDestroyed || bannerRetryRunnable != null) return
+        bannerRetryRunnable = Runnable {
+            bannerRetryRunnable = null
+            bannerAdView?.loadAd()
+        }.also { uiHandler.postDelayed(it, BANNER_RETRY_MILLIS) }
     }
 
     private fun loadInterstitial() {
@@ -439,12 +467,14 @@ class MainActivity : AppCompatActivity() {
     private fun toggleMonitor() {
         if (preferences.getBoolean(PingService.KEY_RUNNING, false)) {
             try {
+                stopService(Intent(this, PingVpnService::class.java))
                 startService(Intent(this, PingService::class.java).setAction(PingService.ACTION_STOP))
             } catch (exception: SecurityException) {
                 showServiceStartError(exception)
             } catch (exception: IllegalStateException) {
                 showServiceStartError(exception)
             }
+            maybeShowInterstitial()
             return
         }
 
@@ -476,8 +506,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun startMonitorService(serviceIntent: Intent) {
         try {
+            val consentIntent = VpnService.prepare(this)
+            if (consentIntent != null) {
+                pendingVpnServiceIntent = serviceIntent
+                vpnConsentLauncher.launch(consentIntent)
+            } else {
+                startMonitorAndVpnServices(serviceIntent)
+            }
+        } catch (exception: SecurityException) {
+            showServiceStartError(exception)
+        } catch (exception: IllegalStateException) {
+            showServiceStartError(exception)
+        }
+    }
+
+    private fun startMonitorAndVpnServices(serviceIntent: Intent) {
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(
+                this,
+                Intent(this, PingVpnService::class.java)
+            )
             androidx.core.content.ContextCompat.startForegroundService(this, serviceIntent)
-            maybeRequestBatteryOptimizationExemption()
         } catch (exception: SecurityException) {
             showServiceStartError(exception)
         } catch (exception: IllegalStateException) {
@@ -567,9 +616,8 @@ class MainActivity : AppCompatActivity() {
         probesSentValue.text = preferences.getInt(PingService.KEY_PROBES_SENT, 0).toString()
         probesFailedValue.text = preferences.getInt(PingService.KEY_PROBES_FAILED, 0).toString()
         logText.text = log?.takeIf { it.isNotBlank() } ?: "Waiting for monitor to start..."
-        powerButton.text = if (running) "STOP" else "START"
-        powerButton.contentDescription = if (running) "Stop network monitoring" else "Start network monitoring"
-        powerButton.setCompoundDrawablesWithIntrinsicBounds(null, tintedHeartbeat(Color.WHITE), null, null)
+        val pingIsLow = running && !paused && ping?.toLongOrNull()?.let { it <= HIGH_PING_MILLIS } == true
+        powerButton.setPulseState(running, pingIsLow)
         pingGraph.setSamples(samples)
         alertBanner.text = if (ping == null) "HOST NOT RESPONDING" else "HIGH RESPONSE TIME"
         updateAlertBanner(signalDrop)
@@ -592,40 +640,6 @@ class MainActivity : AppCompatActivity() {
             else -> R.color.text_secondary
         }
         signalStrengthValue.setTextColor(getColor(colorResource))
-    }
-
-    private fun maybeRequestBatteryOptimizationExemption() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        val powerManager = getSystemService(PowerManager::class.java) ?: return
-        if (powerManager.isIgnoringBatteryOptimizations(packageName) ||
-            getPreferences(MODE_PRIVATE).getBoolean(KEY_BATTERY_PROMPTED, false)
-        ) {
-            return
-        }
-        getPreferences(MODE_PRIVATE).edit().putBoolean(KEY_BATTERY_PROMPTED, true).apply()
-        AlertDialog.Builder(this)
-            .setTitle("Allow background monitoring?")
-            .setMessage(
-                "Battery optimization may pause PulsePing while the screen is off. " +
-                    "You can optionally exempt it; this may use more battery and does not guarantee uninterrupted service."
-            )
-            .setNegativeButton("Not now", null)
-            .setPositiveButton("Open settings") { _, _ ->
-                try {
-                    startActivity(
-                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                            data = Uri.parse("package:$packageName")
-                        }
-                    )
-                } catch (exception: ActivityNotFoundException) {
-                    Log.e(TAG, "Battery optimization settings are unavailable", exception)
-                    Toast.makeText(this, "Battery optimization settings are unavailable.", Toast.LENGTH_LONG).show()
-                } catch (exception: SecurityException) {
-                    Log.e(TAG, "Unable to open battery optimization settings", exception)
-                    Toast.makeText(this, "Could not open battery optimization settings.", Toast.LENGTH_LONG).show()
-                }
-            }
-            .show()
     }
 
     private fun animatePingValue(ping: String?) {
@@ -667,12 +681,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun tintedHeartbeat(color: Int): android.graphics.drawable.Drawable? {
-        val icon = getDrawable(R.drawable.ic_heartbeat)?.mutate() ?: return null
-        DrawableCompat.setTint(icon, color)
-        return icon
-    }
-
     private fun animateSignalColor(targetColor: Int) {
         val startColor = if (currentSignalColor == Color.TRANSPARENT) targetColor else currentSignalColor
         if (startColor == targetColor) {
@@ -693,12 +701,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun applySignalColor(color: Int) {
         currentSignalColor = color
-        powerButton.setTextColor(Color.WHITE)
-        powerButton.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(if (color == getColor(R.color.neon_green)) 0xFF071A12.toInt() else 0xFF1A080D.toInt())
-            setStroke((3 * resources.displayMetrics.density).toInt(), color)
-        }
         pingGraph.setSignalColor(color)
         pulseRadar.setSignalColor(color)
         reactorOuterRing.setRingColor(color)
@@ -711,7 +713,6 @@ class MainActivity : AppCompatActivity() {
             setStroke((1 * resources.displayMetrics.density).toInt(), color)
         }
         pingValue.setTextColor(color)
-        powerButton.setCompoundDrawablesWithIntrinsicBounds(null, tintedHeartbeat(Color.WHITE), null, null)
     }
 
     @Suppress("DEPRECATION")
@@ -743,15 +744,16 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_SENSI = 1
         private const val TAB_TOOLS = 2
         private const val KEY_LAST_UNITY_AD = "last_unity_ad_shown_at"
-        private const val KEY_BATTERY_PROMPTED = "battery_optimization_prompted"
         private const val LEVELPLAY_APP_KEY = "2a1e63d85"
-        private const val BANNER_AD_UNIT = "gtd94chrudkigc4l"
         private const val INTERSTITIAL_AD_UNIT = "dmwv9owsps1fvzhv"
-        private const val INTERSTITIAL_COOLDOWN_MILLIS = 35_000L
+        private const val BANNER_AD_UNIT = "gtd94chrudkigc4l"
+        private const val INTERSTITIAL_COOLDOWN_MILLIS = 45_000L
+        private const val BANNER_RETRY_MILLIS = 10_000L
         private const val INTERSTITIAL_RETRY_INITIAL_MILLIS = 1_000L
         private const val INTERSTITIAL_RETRY_MAX_MILLIS = 60_000L
         private const val HIGH_PING_MILLIS = 180L
         private const val COLOR_TRANSITION_MILLIS = 260L
         private const val ALERT_FLASH_MILLIS = 450L
+        const val EXTRA_START_FROM_TILE = "lk.pulseping.extra.START_FROM_TILE"
     }
 }

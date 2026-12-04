@@ -168,24 +168,13 @@
                     android:layout_width="174dp"
                     android:layout_height="174dp"
                     android:layout_gravity="center" />
-                <Button
+                <lk.pulseping.PulseCoreView
                     android:id="@+id/powerButton"
-                    android:layout_width="144dp"
-                    android:layout_height="144dp"
+                    android:layout_width="176dp"
+                    android:layout_height="176dp"
                     android:layout_gravity="center"
-                    android:background="@drawable/power_button"
                     android:contentDescription="Start network monitoring"
-                    android:drawablePadding="3dp"
-                    android:gravity="center"
-                    android:minHeight="0dp"
-                    android:minWidth="0dp"
-                    android:stateListAnimator="@null"
-                    android:text="START"
-                    android:textColor="#FFFFFF"
-                    android:textSize="18sp"
-                    android:textStyle="bold"
-                    android:fontFamily="sans-serif-condensed"
-                    android:letterSpacing="0.08" />
+                    android:importantForAccessibility="yes" />
             </FrameLayout>
 
             <LinearLayout
@@ -427,12 +416,11 @@
 
     </FrameLayout>
 
-    <RelativeLayout
+    <FrameLayout
         android:id="@+id/unityBannerContainer"
         android:layout_width="match_parent"
         android:layout_height="52dp"
-        android:visibility="visible"
-        android:gravity="center" />
+        android:visibility="visible" />
 
     <LinearLayout
         android:id="@+id/bottomNavigation"

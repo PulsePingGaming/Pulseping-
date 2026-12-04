@@ -468,6 +468,7 @@ class PingService : Service() {
         if (::workerHandler.isInitialized) workerHandler.removeCallbacksAndMessages(null)
         if (::workerThread.isInitialized) workerThread.quitSafely()
         releaseSignalLocks()
+        stopService(Intent(this, PingVpnService::class.java))
         preferences.edit()
             .putBoolean(KEY_RUNNING, false)
             .putBoolean(KEY_PAUSED, false)

@@ -3,6 +3,31 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+def releaseStoreFilePath = providers.gradleProperty('pulsepingReleaseStoreFile')
+    .orElse(providers.environmentVariable('PULSEPING_RELEASE_STORE_FILE'))
+    .getOrNull()
+def releaseStorePassword = providers.gradleProperty('pulsepingReleaseStorePassword')
+    .orElse(providers.environmentVariable('PULSEPING_RELEASE_STORE_PASSWORD'))
+    .getOrNull()
+def releaseKeyAlias = providers.gradleProperty('pulsepingReleaseKeyAlias')
+    .orElse(providers.environmentVariable('PULSEPING_RELEASE_KEY_ALIAS'))
+    .getOrNull()
+def releaseKeyPassword = providers.gradleProperty('pulsepingReleaseKeyPassword')
+    .orElse(providers.environmentVariable('PULSEPING_RELEASE_KEY_PASSWORD'))
+    .getOrNull()
+def releaseSigningValues = [
+    releaseStoreFilePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword
+]
+def releaseSigningConfigured = releaseSigningValues.every { it != null && !it.isEmpty() }
+def hasPartialReleaseSigning = releaseSigningValues.any { it != null && !it.isEmpty() } &&
+    !releaseSigningConfigured
+if (hasPartialReleaseSigning) {
+    throw new GradleException('Provide all four PulsePing release signing values or leave all four unset.')
+}
+
 android {
     namespace 'lk.pulseping'
     compileSdk 35
@@ -13,10 +38,14 @@ android {
 
     signingConfigs {
         release {
-            storeFile file("release.jks")
-            storePassword 'pulseping123'
-            keyAlias 'pulseping'
-            keyPassword 'pulseping123'
+            if (releaseSigningConfigured) {
+                storeFile file(releaseStoreFilePath)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+            v1SigningEnabled true
+            v2SigningEnabled true
         }
     }
 
@@ -44,7 +73,10 @@ android {
 
     buildTypes {
         release {
-            signingConfig signingConfigs.release
+            if (releaseSigningConfigured) {
+                signingConfig signingConfigs.release
+            }
+            debuggable false
             minifyEnabled false
             shrinkResources false
         }
