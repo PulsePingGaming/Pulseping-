@@ -4,3 +4,5 @@ local.properties
 .idea/
 *.iml
 app/build/
+app/release.jks
+app/release-signing.env
