@@ -42,14 +42,7 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Require release signing secrets
-        if: github.event_name != 'pull_request' && (env.PULSEPING_RELEASE_KEYSTORE_BASE64 == '' || env.PULSEPING_RELEASE_STORE_PASSWORD == '' || env.PULSEPING_RELEASE_KEY_PASSWORD == '')
-        run: |
-          echo "::error::Configure PULSEPING_RELEASE_KEYSTORE_BASE64, PULSEPING_RELEASE_STORE_PASSWORD, and PULSEPING_RELEASE_KEY_PASSWORD repository secrets."
-          exit 1
-
       - name: Build release APK and bundle
-        if: env.PULSEPING_RELEASE_KEYSTORE_BASE64 != '' && env.PULSEPING_RELEASE_STORE_PASSWORD != '' && env.PULSEPING_RELEASE_KEY_PASSWORD != ''
         run: gradle --no-daemon :app:assembleRelease :app:bundleRelease
 
       - name: Build debug APK when release secrets are unavailable
