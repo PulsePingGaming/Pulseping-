@@ -56,10 +56,9 @@ jobs:
         run: gradle --no-daemon :app:assembleDebug
 
       - name: Upload signed release APK and AAB
-        if: env.PULSEPING_RELEASE_KEYSTORE_BASE64 != '' && env.PULSEPING_RELEASE_STORE_PASSWORD != '' && env.PULSEPING_RELEASE_KEY_PASSWORD != ''
         uses: actions/upload-artifact@v4
         with:
-          name: PulsePing-Release
+          name: app-release
           path: |
             app/build/outputs/apk/release/app-release.apk
             app/build/outputs/bundle/release/app-release.aab
