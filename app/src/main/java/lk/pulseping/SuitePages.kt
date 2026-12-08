@@ -1,13 +1,27 @@
 package lk.pulseping
 
 import android.animation.ValueAnimator
+import android.app.ActivityManager
+import android.app.NotificationManager
+import android.content.Intent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import android.view.Window
+import android.view.WindowManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -21,9 +35,21 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.math.roundToInt
 
-class SuitePages(private val context: Context) {
+class SuitePages(
+    private val context: Context,
+    private val window: Window,
+    private val openNetworkLockSettings: () -> Unit
+) {
+    val boostPage: ScrollView = page()
     val sensiPage: ScrollView = page()
     val toolsPage: ScrollView = page()
     private val resultValues = linkedMapOf<String, Int>()
@@ -42,15 +68,299 @@ class SuitePages(private val context: Context) {
     private lateinit var diagnosticsModel: TextView
     private lateinit var diagnosticsOs: TextView
     private lateinit var diagnosticsPackets: TextView
+    private lateinit var ramUsageValue: TextView
+    private lateinit var ramUsageGauge: ProgressBar
+    private lateinit var batteryTemperatureValue: TextView
+    private lateinit var batteryHealthValue: TextView
+    private lateinit var gamingDndButton: Button
+    private lateinit var maxBrightnessButton: Button
+    private lateinit var dnsScanButton: Button
+    private lateinit var dnsScanResult: TextView
     private val detectedDevice by lazy { DeviceDetector.detect(context) }
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val dnsScanExecutor = Executors.newFixedThreadPool(DNS_SCAN_TARGETS.size)
     private var selectedTier = TIER_NORMAL
     private var selectedGameMode = FREE_FIRE_MODE
     private var lastDpi: Int? = null
     private var lastFireSize: Int? = null
+    private var brightnessEnabled = false
+    private var previousBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 
     init {
+        buildBoostPage()
         buildSensiPage()
         buildToolsPage()
+    }
+
+    fun destroy() {
+        dnsScanExecutor.shutdownNow()
+        metricAnimators.values.forEach(ValueAnimator::cancel)
+        barAnimators.values.forEach(ValueAnimator::cancel)
+    }
+
+    fun refreshBoostMetrics() {
+        if (!::ramUsageGauge.isInitialized) return
+        val memoryInfo = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memoryInfo)
+        if (memoryInfo.totalMem > 0L) {
+            val usedBytes = (memoryInfo.totalMem - memoryInfo.availMem).coerceAtLeast(0L)
+            val usedPercent = (usedBytes * 100L / memoryInfo.totalMem).toInt().coerceIn(0, 100)
+            ramUsageValue.text = "RAM IN USE  ·  ${usedBytes.toGigabytes()} / ${memoryInfo.totalMem.toGigabytes()} GB  ·  $usedPercent%"
+            ramUsageGauge.progress = usedPercent
+        } else {
+            ramUsageValue.text = "RAM USAGE UNAVAILABLE"
+            ramUsageGauge.progress = 0
+        }
+
+        val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val temperature = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            ?: Int.MIN_VALUE
+        batteryTemperatureValue.text = if (temperature == Int.MIN_VALUE) {
+            "BATTERY TEMPERATURE  ·  UNAVAILABLE"
+        } else {
+            "BATTERY TEMPERATURE  ·  ${"%.1f".format(java.util.Locale.US, temperature / 10f)} °C"
+        }
+        val health = battery?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN)
+        batteryHealthValue.text = "BATTERY HEALTH  ·  ${batteryHealthLabel(health)}"
+        updateGamingToggleLabels()
+    }
+
+    private fun buildBoostPage() {
+        val root = content(boostPage)
+        addHeader(root, "BOOST CONTROL", "ANDROID-MANAGED PERFORMANCE TOOLS.")
+
+        addSectionTitle(root, "LIVE RAM & CACHE")
+        val ramCard = card(root)
+        ramUsageValue = text("RAM USAGE  ·  CHECKING", 12, R.color.text_primary, true)
+        ramCard.addView(ramUsageValue, matchWrap(dp(30)))
+        ramUsageGauge = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = android.content.res.ColorStateList.valueOf(color(R.color.neon_green))
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(color(R.color.border))
+        }
+        ramCard.addView(ramUsageGauge, matchWrap(dp(8)))
+        val ramScanStatus = text(
+            "Scans system RAM and clears PulsePing temporary cache only.",
+            11,
+            R.color.text_secondary
+        )
+        ramCard.addView(ramScanStatus, matchWrap(dp(38)))
+        val ramBoostButton = button("BOOST RAM & CACHE")
+        ramCard.addView(ramBoostButton, matchWrap(dp(48)))
+        ramBoostButton.setOnClickListener {
+            ramBoostButton.isEnabled = false
+            ramScanStatus.text = "SCANNING MEMORY · CLEANING APP CACHE"
+            ValueAnimator.ofInt(0, 100).apply {
+                duration = MEMORY_SCAN_DURATION_MILLIS
+                addUpdateListener { ramUsageGauge.progress = it.animatedValue as Int }
+                doOnEnd {
+                    val failedDeletes = try {
+                        context.cacheDir.listFiles()
+                            .orEmpty()
+                            .count { !it.deleteRecursively() }
+                    } catch (exception: SecurityException) {
+                        Log.e(TAG, "Unable to clear PulsePing temporary cache", exception)
+                        1
+                    }
+                    ramBoostButton.isEnabled = true
+                    refreshBoostMetrics()
+                    ramScanStatus.text = if (failedDeletes == 0) {
+                        "SCAN COMPLETE · ANDROID MANAGES OTHER APPS' MEMORY."
+                    } else {
+                        "CACHE CLEANUP INCOMPLETE · CHECK DEVICE STORAGE PERMISSIONS."
+                    }
+                    if (failedDeletes == 0) {
+                        toast("PulsePing cache cleared. Android manages other apps' memory.")
+                    } else {
+                        toast("Some PulsePing cache files could not be cleared.")
+                    }
+                }
+                start()
+            }
+        }
+
+        addSectionTitle(root, "BATTERY THERMALS")
+        val batteryCard = card(root)
+        batteryTemperatureValue = text("BATTERY TEMPERATURE  ·  CHECKING", 13, R.color.text_primary, true)
+        batteryHealthValue = text("BATTERY HEALTH  ·  CHECKING", 12, R.color.text_secondary)
+        batteryCard.addView(batteryTemperatureValue, matchWrap(dp(30)))
+        batteryCard.addView(batteryHealthValue, matchWrap(dp(28)))
+        batteryCard.addView(
+            text("High temperature can trigger thermal throttling; allow the device to cool.", 11, R.color.text_secondary),
+            matchWrap(dp(38))
+        )
+
+        addSectionTitle(root, "GAMING QUICK TOGGLES")
+        val gamingCard = card(root)
+        gamingDndButton = button("GAMING DND MODE")
+        maxBrightnessButton = button("MAX BRIGHTNESS (100%)")
+        gamingCard.addView(gamingDndButton, matchWrap(dp(48)))
+        gamingCard.addView(maxBrightnessButton, matchWrap(dp(48)))
+        gamingDndButton.setOnClickListener { toggleGamingDnd() }
+        maxBrightnessButton.setOnClickListener { toggleMaxBrightness() }
+
+        addSectionTitle(root, "NETWORK MODE")
+        val networkCard = card(root)
+        networkCard.addView(
+            text("Opens Android's radio settings where supported. Carrier and device policies control available modes.", 11, R.color.text_secondary),
+            matchWrap(dp(46))
+        )
+        networkCard.addView(button("4G LTE ONLY  ·  NETWORK LOCK").apply {
+            setOnClickListener { openNetworkLockSettings() }
+        }, matchWrap(dp(48)))
+        refreshBoostMetrics()
+    }
+
+    private fun toggleGamingDnd() {
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        if (notificationManager == null) {
+            toast("Notification controls are unavailable on this device.")
+            return
+        }
+        if (!notificationManager.isNotificationPolicyAccessGranted) {
+            toast("Allow PulsePing notification access to enable Gaming DND.")
+            try {
+                context.startActivity(
+                    Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (exception: RuntimeException) {
+                Log.e(TAG, "Unable to open notification policy settings", exception)
+                toast("Unable to open notification policy settings.")
+            }
+            return
+        }
+
+        try {
+            val filter = if (
+                notificationManager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            ) {
+                NotificationManager.INTERRUPTION_FILTER_ALL
+            } else {
+                NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            }
+            notificationManager.setInterruptionFilter(filter)
+            updateGamingToggleLabels()
+        } catch (exception: SecurityException) {
+            Log.e(TAG, "Unable to change Gaming DND mode", exception)
+            toast("Android denied the Gaming DND change.")
+        }
+    }
+
+    private fun toggleMaxBrightness() {
+        val attributes = window.attributes
+        if (brightnessEnabled) {
+            attributes.screenBrightness = previousBrightness
+            brightnessEnabled = false
+        } else {
+            previousBrightness = attributes.screenBrightness
+            attributes.screenBrightness = 1f
+            brightnessEnabled = true
+        }
+        window.attributes = attributes
+        updateGamingToggleLabels()
+    }
+
+    private fun updateGamingToggleLabels() {
+        if (!::gamingDndButton.isInitialized) return
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        val dndOn = notificationManager?.isNotificationPolicyAccessGranted == true &&
+            notificationManager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_PRIORITY
+        gamingDndButton.text = if (dndOn) "GAMING DND MODE  ·  ON" else "GAMING DND MODE"
+        maxBrightnessButton.text = if (brightnessEnabled) {
+            "MAX BRIGHTNESS (100%)  ·  ON"
+        } else {
+            "MAX BRIGHTNESS (100%)"
+        }
+    }
+
+    private fun batteryHealthLabel(health: Int?): String = when (health) {
+        BatteryManager.BATTERY_HEALTH_GOOD -> "GOOD"
+        BatteryManager.BATTERY_HEALTH_OVERHEAT -> "OVERHEATING"
+        BatteryManager.BATTERY_HEALTH_DEAD -> "DEAD"
+        BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "OVER VOLTAGE"
+        BatteryManager.BATTERY_HEALTH_COLD -> "COLD"
+        BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "FAULT REPORTED"
+        else -> "UNKNOWN"
+    }
+
+    private fun Long.toGigabytes(): String =
+        "%.1f".format(java.util.Locale.US, this / 1024.0 / 1024.0 / 1024.0)
+
+    private fun runDnsSpeedScan() {
+        val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
+        val network = connectivityManager?.activeNetwork
+        if (network == null) {
+            dnsScanResult.text = "No active SIM or Wi-Fi network is available."
+            return
+        }
+        dnsScanButton.isEnabled = false
+        dnsScanButton.text = "SCANNING DNS SERVERS..."
+        dnsScanResult.text = "Testing all four servers in parallel on the active network."
+        val probes = DNS_SCAN_TARGETS.map { (name, address) ->
+            dnsScanExecutor.submit<Pair<String, Long?>>() {
+                name to scanDnsTarget(network, address)
+            }
+        }
+        dnsScanExecutor.execute {
+            val results = probes.mapIndexed { index, future ->
+                try {
+                    future.get(DNS_SCAN_TIMEOUT_MILLIS + 500L, TimeUnit.MILLISECONDS)
+                } catch (exception: TimeoutException) {
+                    Log.w(TAG, "DNS speed scan timed out for ${DNS_SCAN_TARGETS[index].first}", exception)
+                    DNS_SCAN_TARGETS[index].first to null
+                } catch (exception: ExecutionException) {
+                    Log.w(TAG, "DNS speed scan failed for ${DNS_SCAN_TARGETS[index].first}", exception.cause)
+                    DNS_SCAN_TARGETS[index].first to null
+                } catch (exception: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    DNS_SCAN_TARGETS[index].first to null
+                }
+            }
+            uiHandler.post {
+                dnsScanButton.isEnabled = true
+                dnsScanButton.text = "RUN DNS SPEED SCAN"
+                val fastest = results.filter { it.second != null }.minByOrNull { it.second!! }
+                dnsScanResult.text = buildString {
+                    if (fastest == null) {
+                        append("No DNS server responded over UDP/53.")
+                    } else {
+                        append("FASTEST · ${fastest.first}  ·  ${fastest.second} ms\n")
+                    }
+                    append(results.joinToString("\n") { (name, latency) ->
+                        "$name  ·  ${latency?.let { "$it ms" } ?: "NO RESPONSE"}"
+                    })
+                }
+                dnsScanResult.setTextColor(color(if (fastest == null) R.color.danger else R.color.neon_green))
+            }
+        }
+    }
+
+    private fun scanDnsTarget(network: Network, address: String): Long? {
+        val destination = InetAddress.getByName(address)
+        val queryId = SystemClock.elapsedRealtime().toInt() and 0xffff
+        val query = DnsProbe.createQuery(queryId)
+        return DatagramSocket().use { socket ->
+            socket.soTimeout = DNS_SCAN_TIMEOUT_MILLIS
+            network.bindSocket(socket)
+            socket.connect(destination, DNS_SCAN_PORT)
+            val startedAt = SystemClock.elapsedRealtime()
+            socket.send(DatagramPacket(query, query.size))
+            val response = ByteArray(512)
+            val packet = DatagramPacket(response, response.size)
+            socket.receive(packet)
+            if (DnsProbe.isValidResponse(packet, queryId)) {
+                SystemClock.elapsedRealtime() - startedAt
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun ValueAnimator.doOnEnd(action: () -> Unit) {
+        addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) = action()
+        })
     }
 
     private fun page(): ScrollView = ScrollView(context).apply {
@@ -461,12 +771,29 @@ class SuitePages(private val context: Context) {
         diagnosticsPackets = text("Transport probes: 0 · Failed: 0", 12, R.color.neon_green, true)
         listOf(diagnosticsNetwork, diagnosticsModel, diagnosticsOs, diagnosticsPackets)
             .forEach { diagnostics.addView(it, matchWrap(dp(28))) }
+
+        addSectionTitle(root, "1-TAP DNS SPEED SCAN")
+        val dnsCard = card(root)
+        dnsScanButton = button("RUN DNS SPEED SCAN")
+        dnsScanResult = text(
+            "Tests Google, Cloudflare, Quad9, and OpenDNS with parallel DNS queries on your active network.",
+            12,
+            R.color.text_secondary
+        ).apply {
+            setPadding(0, dp(8), 0, 0)
+            setLineSpacing(dp(3).toFloat(), 1f)
+        }
+        dnsCard.addView(dnsScanButton, matchWrap(dp(48)))
+        dnsCard.addView(dnsScanResult, matchWrap())
+        dnsScanButton.setOnClickListener { runDnsSpeedScan() }
+
         addSectionTitle(root, "ESPORTS NICKNAME GENERATOR")
         val namesCard = card(root)
         val names = listOf(
             "亗Shadow亗", "༄ᶦᶰᵈ᭄RAVEN", "Novaツ", "×͜×Viper", "么Phantom",
             "亗Lanka々", "༄ᶦᶰᵈ᭄Blaze", "GhostツLK", "×͜×Clutch", "么VENOM",
-            "亗NightFury", "༄ᶦᶰᵈ᭄Ace", "Nova么X", "ツHeadshot", "×͜×Rogue"
+            "亗NightFury", "༄ᶦᶰᵈ᭄Ace", "Nova么X", "ツHeadshot", "×͜×Rogue",
+            "ⓋVOLT", "ⓋRUSH", "亗ⓋACE"
         )
         val nameList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         fun renderNames() {
@@ -488,6 +815,40 @@ class SuitePages(private val context: Context) {
         namesCard.addView(generate, matchWrap(dp(46)))
         generate.setOnClickListener { renderNames() }
         namesCard.addView(text("Tap any nickname to copy it.", 12, R.color.text_secondary), matchWrap(dp(30)))
+
+        addSectionTitle(root, "PRO SYMBOLS · TAP TO COPY")
+        val symbolsCard = card(root)
+        listOf("亗", "༄ᶦᶰᵈ᭄", "ツ", "×͜×", "Ⓥ").forEach { symbol ->
+            symbolsCard.addView(text(symbol, 18, R.color.text_primary, true).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    clipboard(symbol)
+                    toast("Symbol copied")
+                }
+            }, matchWrap(dp(42)))
+        }
+
+        addSectionTitle(root, "COLORED GUILD BIO · TAP TO COPY")
+        val bioCard = card(root)
+        listOf(
+            "[FF0000]亗 RED ZONE 亗",
+            "[00FF00]★ GREEN SQUAD ★",
+            "[FFD700]༄ᶦᶰᵈ᭄ GOLD ELITE"
+        ).forEach { bio ->
+            bioCard.addView(text(bio, 13, R.color.text_primary, true).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    clipboard(bio)
+                    toast("Guild bio copied")
+                }
+            }, matchWrap(dp(44)))
+        }
 
         addSectionTitle(root, "PRE-GAME LAG FIX")
         val checklist = card(root)
@@ -653,6 +1014,16 @@ class SuitePages(private val context: Context) {
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
 
     companion object {
+        private const val TAG = "PulsePingSuite"
+        private const val MEMORY_SCAN_DURATION_MILLIS = 1_200L
+        private const val DNS_SCAN_PORT = 53
+        private const val DNS_SCAN_TIMEOUT_MILLIS = 1_200
+        private val DNS_SCAN_TARGETS = listOf(
+            "GOOGLE" to "8.8.8.8",
+            "CLOUDFLARE" to "1.1.1.1",
+            "QUAD9" to "9.9.9.9",
+            "OPENDNS" to "208.67.222.222"
+        )
         private const val SENSI_PREFERENCES = "pulseping_sensitivity"
         private const val FREE_FIRE_MODE = 0
         private const val PUBG_MODE = 1

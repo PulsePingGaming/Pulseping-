@@ -20,8 +20,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
-import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -46,7 +44,7 @@ class PingService : Service() {
 
     private var targetName = "Network node"
     private var host = "8.8.8.8"
-    private var intervalMillis = 5000L
+    private val intervalMillis = PROBE_INTERVAL_MILLIS
     private var sampleCount = 0
     private var failedCount = 0
     private var lastSuccessfulPing: Long? = null
@@ -114,7 +112,6 @@ class PingService : Service() {
 
         targetName = intent?.getStringExtra(EXTRA_TARGET_NAME) ?: targetName
         host = intent?.getStringExtra(EXTRA_HOST) ?: host
-        intervalMillis = (intent?.getIntExtra(EXTRA_INTERVAL_SECONDS, 5) ?: 5).coerceIn(2, 10) * 1000L
         paused = false
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -130,7 +127,6 @@ class PingService : Service() {
             .putBoolean(KEY_PAUSED, false)
             .putString(KEY_TARGET_NAME, targetName)
             .putString(KEY_HOST, host)
-            .putInt(KEY_INTERVAL_SECONDS, (intervalMillis / 1000L).toInt())
             .putString(KEY_PING, null)
             .putLong(KEY_LAST_PING_MS, -1L)
             .putString(KEY_JITTER, null)
@@ -188,100 +184,85 @@ class PingService : Service() {
         val task = object : Runnable {
             override fun run() {
                 if (paused) return
-                val stabilization = stabilizeNetwork()
-                recordTransportStats(stabilization)
                 val pingStartedAt = SystemClock.elapsedRealtime()
-                val reachable = try {
-                    InetAddress.getByName(host).isReachable(PROBE_TIMEOUT_MILLIS.toInt())
-                } catch (_: IOException) {
-                    false
-                }
-                val elapsed = SystemClock.elapsedRealtime() - pingStartedAt
+                val stats = probeActiveNetwork()
+                recordTransportStats(stats)
+                val elapsed = stats.responseMillis ?: (SystemClock.elapsedRealtime() - pingStartedAt)
                 if (!paused) {
-                    recordProbe(reachable, elapsed)
+                    recordProbe(stats.responseMillis != null, elapsed)
                     mainHandler.post { updateNotification() }
                     PingTileService.requestRefresh(this@PingService)
-                    workerHandler.postDelayed(this, intervalMillis)
+                    val workMillis = SystemClock.elapsedRealtime() - pingStartedAt
+                    workerHandler.postDelayed(this, (intervalMillis - workMillis).coerceAtLeast(0L))
                 }
             }
         }
         workerHandler.postDelayed(task, delayMillis)
     }
 
-    private fun stabilizeNetwork(): ProbeStats {
+    private fun probeActiveNetwork(): ProbeStats {
         val connectivityManager = getSystemService(ConnectivityManager::class.java)
         val network = connectivityManager?.activeNetwork
-            ?: return ProbeStats(attempts = 1, dropped = 1)
-        var attempts = 0
-        for (port in listOf(TCP_PORT_HTTPS, TCP_PORT_DNS)) {
-            for (address in FALLBACK_ADDRESSES) {
-                attempts++
-                if (tcpProbe(network, address, port)) {
-                    return ProbeStats(attempts, attempts - 1)
-                }
+            ?: return ProbeStats(attempts = 0, dropped = 0, responseMillis = null)
+        val destination = try {
+            network.getAllByName(host).firstOrNull()
+        } catch (_: IOException) {
+            null
+        } ?: return ProbeStats(attempts = 0, dropped = 0, responseMillis = null)
+
+        var dropped = 0
+        var responseMillis: Long? = null
+        listOf(TCP_PORT_HTTPS, TCP_PORT_DNS).forEach { port ->
+            val elapsed = tcpProbe(network, destination, port)
+            if (elapsed == null) {
+                dropped++
+            } else if (responseMillis == null) {
+                responseMillis = elapsed
             }
         }
-        for (address in FALLBACK_ADDRESSES) {
-            attempts++
-            if (udpDnsProbe(network, address)) {
-                return ProbeStats(attempts, attempts - 1)
-            }
+        val dnsElapsed = udpDnsProbe(network, destination)
+        if (dnsElapsed == null) {
+            dropped++
+        } else if (responseMillis == null) {
+            responseMillis = dnsElapsed
         }
-        return ProbeStats(attempts, attempts)
+        return ProbeStats(attempts = 3, dropped = dropped, responseMillis = responseMillis)
     }
 
-    private fun tcpProbe(network: Network, address: String, port: Int): Boolean {
+    private fun tcpProbe(network: Network, destination: InetAddress, port: Int): Long? {
         return try {
             network.socketFactory.createSocket().use { socket ->
-                val destination = network.getAllByName(address).firstOrNull() ?: return false
+                val startedAt = SystemClock.elapsedRealtime()
                 socket.connect(InetSocketAddress(destination, port), SOCKET_TIMEOUT_MILLIS)
-                socket.isConnected
+                if (socket.isConnected) SystemClock.elapsedRealtime() - startedAt else null
             }
         } catch (_: IOException) {
-            false
+            null
         }
     }
 
-    private fun udpDnsProbe(network: Network, address: String): Boolean {
+    private fun udpDnsProbe(network: Network, destination: InetAddress): Long? {
         val queryId = SystemClock.elapsedRealtime().toInt() and 0xffff
-        val query = createDnsQuery(queryId)
+        val query = DnsProbe.createQuery(queryId)
         return try {
             DatagramSocket().use { socket ->
                 socket.soTimeout = SOCKET_TIMEOUT_MILLIS
                 network.bindSocket(socket)
-                socket.connect(InetAddress.getByName(address), UDP_DNS_PORT)
+                socket.connect(destination, UDP_DNS_PORT)
+                val startedAt = SystemClock.elapsedRealtime()
                 socket.send(DatagramPacket(query, query.size))
                 val response = ByteArray(512)
                 val packet = DatagramPacket(response, response.size)
                 socket.receive(packet)
-                val responseId = ((packet.data[0].toInt() and 0xff) shl 8) or
-                    (packet.data[1].toInt() and 0xff)
-                packet.length >= DNS_HEADER_LENGTH && responseId == queryId
+                if (DnsProbe.isValidResponse(packet, queryId)) {
+                    SystemClock.elapsedRealtime() - startedAt
+                } else {
+                    null
+                }
             }
         } catch (_: IOException) {
-            false
+            null
         }
-    }
-
-    private fun createDnsQuery(queryId: Int): ByteArray {
-        val bytes = ByteArrayOutputStream()
-        DataOutputStream(bytes).use { output ->
-            output.writeShort(queryId)
-            output.writeShort(0x0100)
-            output.writeShort(1)
-            output.writeShort(0)
-            output.writeShort(0)
-            output.writeShort(0)
-            DNS_PROBE_HOST.split('.').forEach { label ->
-                val encoded = label.toByteArray(Charsets.US_ASCII)
-                output.writeByte(encoded.size)
-                output.write(encoded)
-            }
-            output.writeByte(0)
-            output.writeShort(1)
-            output.writeShort(1)
-        }
-        return bytes.toByteArray()
     }
 
     private fun recordTransportStats(stats: ProbeStats) {
@@ -468,7 +449,6 @@ class PingService : Service() {
         if (::workerHandler.isInitialized) workerHandler.removeCallbacksAndMessages(null)
         if (::workerThread.isInitialized) workerThread.quitSafely()
         releaseSignalLocks()
-        stopService(Intent(this, PingVpnService::class.java))
         preferences.edit()
             .putBoolean(KEY_RUNNING, false)
             .putBoolean(KEY_PAUSED, false)
@@ -498,7 +478,6 @@ class PingService : Service() {
         const val KEY_PAUSED = "paused"
         const val KEY_TARGET_NAME = "target_name"
         const val KEY_HOST = "host"
-        const val KEY_INTERVAL_SECONDS = "interval_seconds"
         const val KEY_PING = "ping"
         const val KEY_LAST_PING_MS = "lastPingMs"
         const val KEY_JITTER = "jitter"
@@ -510,7 +489,6 @@ class PingService : Service() {
 
         const val EXTRA_TARGET_NAME = "target_name"
         const val EXTRA_HOST = "host"
-        const val EXTRA_INTERVAL_SECONDS = "interval_seconds"
 
         const val ACTION_PAUSE = "lk.pulseping.action.PAUSE"
         const val ACTION_RESUME = "lk.pulseping.action.RESUME"
@@ -518,7 +496,6 @@ class PingService : Service() {
 
         private const val CHANNEL_ID = "pulseping_monitor"
         private const val NOTIFICATION_ID = 2417
-        private const val PROBE_TIMEOUT_MILLIS = 1500L
         private const val MAX_LOG_LINES = 12
         private const val MAX_HISTORY_SAMPLES = 30
         private const val HIGH_PING_MILLIS = 180L
@@ -526,11 +503,12 @@ class PingService : Service() {
         private const val TCP_PORT_HTTPS = 443
         private const val TCP_PORT_DNS = 53
         private const val UDP_DNS_PORT = 53
-        private const val SOCKET_TIMEOUT_MILLIS = 500
-        private const val DNS_HEADER_LENGTH = 12
-        private const val DNS_PROBE_HOST = "one.one.one.one"
-        private val FALLBACK_ADDRESSES = listOf("ff.garena.com", "1.1.1.1", "8.8.8.8")
-
-        private data class ProbeStats(val attempts: Int, val dropped: Int)
+        private const val SOCKET_TIMEOUT_MILLIS = 350
+        private const val PROBE_INTERVAL_MILLIS = 1_500L
+        private data class ProbeStats(
+            val attempts: Int,
+            val dropped: Int,
+            val responseMillis: Long?
+        )
     }
 }

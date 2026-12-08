@@ -6,7 +6,6 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -24,7 +23,6 @@ import android.widget.FrameLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -56,7 +54,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var alertBanner: TextView
     private lateinit var pingGraph: PingGraphView
     private lateinit var targetSpinner: Spinner
-    private lateinit var intervalSpinner: Spinner
     private lateinit var customHostInput: EditText
     private lateinit var pulseRadar: PulseRadarView
     private lateinit var reactorOuterRing: SegmentedReactorRingView
@@ -77,24 +74,10 @@ class MainActivity : AppCompatActivity() {
     private var colorAnimator: ValueAnimator? = null
     private var alertAnimator: ObjectAnimator? = null
     private var pendingServiceIntent: Intent? = null
-    private var pendingVpnServiceIntent: Intent? = null
     private var screenInitialized = false
     private var isInterstitialReady = false
     private var isInterstitialLoading = false
     private var lastAdShownTime = 0L
-    private val vpnConsentLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val serviceIntent = pendingVpnServiceIntent
-        pendingVpnServiceIntent = null
-        if (result.resultCode == RESULT_OK && serviceIntent != null) {
-            startMonitorAndVpnServices(serviceIntent)
-        } else if (serviceIntent != null) {
-            Toast.makeText(this, "VPN permission is required to start the DNS stabilizer.", Toast.LENGTH_LONG)
-                .show()
-        }
-    }
-
     private val uiHandler = Handler(Looper.getMainLooper())
     private val refreshTask = object : Runnable {
         override fun run() {
@@ -141,7 +124,6 @@ class MainActivity : AppCompatActivity() {
             alertBanner = findViewById(R.id.alertBanner)
             pingGraph = findViewById(R.id.pingGraph)
             targetSpinner = findViewById(R.id.targetSpinner)
-            intervalSpinner = findViewById(R.id.intervalSpinner)
             customHostInput = findViewById(R.id.customHostInput)
             pulseRadar = findViewById(R.id.pulseRadar)
             reactorOuterRing = findViewById(R.id.reactorOuterRing)
@@ -234,6 +216,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::suitePages.isInitialized) suitePages.destroy()
         bannerRetryRunnable?.let(uiHandler::removeCallbacks)
         bannerRetryRunnable = null
         bannerAdView?.destroy()
@@ -245,18 +228,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun configureSpinners() {
         val targets = listOf(
-            "Free Fire Server  ·  ff.garena.com",
-            "PUBG Mobile Node  ·  sgp-1.valve.net",
-            "Hutch 4G/5G Stabilizer  ·  1.1.1.1",
-            "Dialog 4G/5G Stabilizer  ·  8.8.8.8",
-            "Mobitel 4G/5G Stabilizer  ·  9.9.9.9",
-            "Custom host"
+            "AUTO SMART",
+            "GOOGLE  ·  8.8.8.8",
+            "CLOUDFLARE  ·  1.1.1.1",
+            "QUAD9  ·  9.9.9.9",
+            "OPENDNS  ·  208.67.222.222",
+            "CUSTOM IP"
         )
-        val intervals = listOf("Fast  ·  2 seconds", "Balanced  ·  5 seconds", "Relaxed  ·  10 seconds")
         val targetAdapter = themedAdapter(targets)
-        val intervalAdapter = themedAdapter(intervals)
         targetSpinner.adapter = targetAdapter
-        intervalSpinner.adapter = intervalAdapter
 
         targetSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -290,11 +270,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun configureBottomNavigation() {
-        suitePages = SuitePages(this)
+        suitePages = SuitePages(this, window) { openNetworkLockSettings() }
         tabContent.addView(suitePages.sensiPage)
         tabContent.addView(suitePages.toolsPage)
+        tabContent.addView(suitePages.boostPage)
         listOf(
             R.id.navPinger to TAB_PINGER,
+            R.id.navBoost to TAB_BOOST,
             R.id.navSensi to TAB_SENSI,
             R.id.navTools to TAB_TOOLS
         ).forEach { (viewId, tab) ->
@@ -307,6 +289,7 @@ class MainActivity : AppCompatActivity() {
         selectedTab = tab
         val pages = listOf(
             findViewById<View>(R.id.monitorScroll),
+            suitePages.boostPage,
             suitePages.sensiPage,
             suitePages.toolsPage
         )
@@ -335,12 +318,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        listOf(R.id.navPinger, R.id.navSensi, R.id.navTools).forEachIndexed { index, id ->
+        listOf(R.id.navPinger, R.id.navBoost, R.id.navSensi, R.id.navTools).forEachIndexed { index, id ->
             findViewById<TextView>(id).setTextColor(
                 getColor(if (index == tab) R.color.crimson else R.color.text_secondary)
             )
         }
-        if (tab == TAB_SENSI || tab == TAB_TOOLS) maybeShowInterstitial()
+        if (tab == TAB_BOOST || tab == TAB_SENSI || tab == TAB_TOOLS) maybeShowInterstitial()
     }
 
     private fun maybeShowInterstitial() {
@@ -467,7 +450,6 @@ class MainActivity : AppCompatActivity() {
     private fun toggleMonitor() {
         if (preferences.getBoolean(PingService.KEY_RUNNING, false)) {
             try {
-                stopService(Intent(this, PingVpnService::class.java))
                 startService(Intent(this, PingService::class.java).setAction(PingService.ACTION_STOP))
             } catch (exception: SecurityException) {
                 showServiceStartError(exception)
@@ -479,16 +461,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         val (targetName, host) = selectedTarget() ?: return
-        val intervalSeconds = when (intervalSpinner.selectedItemPosition) {
-            0 -> 2
-            1 -> 5
-            else -> 10
-        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            pendingServiceIntent = createServiceIntent(targetName, host, intervalSeconds)
+            pendingServiceIntent = createServiceIntent(targetName, host)
             try {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
             } catch (exception: SecurityException) {
@@ -501,31 +478,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        startMonitorService(createServiceIntent(targetName, host, intervalSeconds))
+        startMonitorService(createServiceIntent(targetName, host))
     }
 
     private fun startMonitorService(serviceIntent: Intent) {
         try {
-            val consentIntent = VpnService.prepare(this)
-            if (consentIntent != null) {
-                pendingVpnServiceIntent = serviceIntent
-                vpnConsentLauncher.launch(consentIntent)
-            } else {
-                startMonitorAndVpnServices(serviceIntent)
-            }
-        } catch (exception: SecurityException) {
-            showServiceStartError(exception)
-        } catch (exception: IllegalStateException) {
-            showServiceStartError(exception)
-        }
-    }
-
-    private fun startMonitorAndVpnServices(serviceIntent: Intent) {
-        try {
-            androidx.core.content.ContextCompat.startForegroundService(
-                this,
-                Intent(this, PingVpnService::class.java)
-            )
             androidx.core.content.ContextCompat.startForegroundService(this, serviceIntent)
         } catch (exception: SecurityException) {
             showServiceStartError(exception)
@@ -540,38 +497,74 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun createServiceIntent(targetName: String, host: String, intervalSeconds: Int): Intent {
+    private fun createServiceIntent(targetName: String, host: String): Intent {
         return Intent(this, PingService::class.java).apply {
             putExtra(PingService.EXTRA_TARGET_NAME, targetName)
             putExtra(PingService.EXTRA_HOST, host)
-            putExtra(PingService.EXTRA_INTERVAL_SECONDS, intervalSeconds)
         }
     }
 
     private fun selectedTarget(): Pair<String, String>? {
         return when (targetSpinner.selectedItemPosition) {
-            0 -> "Free Fire Server" to "ff.garena.com"
-            1 -> "PUBG Mobile Node" to "sgp-1.valve.net"
-            2 -> "Hutch 4G/5G Stabilizer" to "1.1.1.1"
-            3 -> "Dialog 4G/5G Stabilizer" to "8.8.8.8"
-            4 -> "Mobitel 4G/5G Stabilizer" to "9.9.9.9"
+            0 -> "AUTO SMART" to activeDnsTarget()
+            1 -> "GOOGLE" to "8.8.8.8"
+            2 -> "CLOUDFLARE" to "1.1.1.1"
+            3 -> "QUAD9" to "9.9.9.9"
+            4 -> "OPENDNS" to "208.67.222.222"
             TARGET_CUSTOM -> {
                 val host = customHostInput.text.toString().trim().trimEnd('.')
-                val validHost = Patterns.DOMAIN_NAME.matcher(host).matches() ||
-                    Patterns.IP_ADDRESS.matcher(host).matches()
+                val validHost = Patterns.IP_ADDRESS.matcher(host).matches()
                 if (!validHost) {
-                    customHostInput.error = "Enter a valid hostname or IPv4 address"
+                    customHostInput.error = "Enter a valid IPv4 address"
                     null
                 } else {
-                    "Custom · $host" to host
+                    "CUSTOM IP" to host
                 }
             }
             else -> null
         }
     }
 
+    private fun activeDnsTarget(): String {
+        val connectivityManager = getSystemService(android.net.ConnectivityManager::class.java)
+        val network = connectivityManager?.activeNetwork
+        return network?.let(connectivityManager::getLinkProperties)
+            ?.dnsServers
+            ?.firstOrNull()
+            ?.hostAddress
+            ?: "1.1.1.1"
+    }
+
+    private fun openNetworkLockSettings() {
+        val radioInfoIntent = Intent().setClassName(
+            "com.android.phone",
+            "com.android.phone.settings.RadioInfo"
+        )
+        try {
+            startActivity(radioInfoIntent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            openNetworkOperatorSettings()
+        } catch (_: SecurityException) {
+            openNetworkOperatorSettings()
+        }
+    }
+
+    private fun openNetworkOperatorSettings() {
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_NETWORK_OPERATOR_SETTINGS))
+        } catch (exception: android.content.ActivityNotFoundException) {
+            Log.e(TAG, "Network operator settings are unavailable", exception)
+            Toast.makeText(this, "Network mode settings are unavailable on this device.", Toast.LENGTH_LONG)
+                .show()
+        } catch (exception: SecurityException) {
+            Log.e(TAG, "Unable to open network operator settings", exception)
+            Toast.makeText(this, "Unable to open network mode settings.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun refreshMonitorState() {
         if (::suitePages.isInitialized) {
+            suitePages.refreshBoostMetrics()
             val network = DeviceDetector.networkDiagnostics(this)
             suitePages.updateDiagnostics(
                 network.networkType,
@@ -741,8 +734,9 @@ class MainActivity : AppCompatActivity() {
         private const val REQUEST_NOTIFICATIONS = 1001
         private const val TARGET_CUSTOM = 5
         private const val TAB_PINGER = 0
-        private const val TAB_SENSI = 1
-        private const val TAB_TOOLS = 2
+        private const val TAB_BOOST = 1
+        private const val TAB_SENSI = 2
+        private const val TAB_TOOLS = 3
         private const val KEY_LAST_UNITY_AD = "last_unity_ad_shown_at"
         private const val LEVELPLAY_APP_KEY = "2a1e63d85"
         private const val INTERSTITIAL_AD_UNIT = "dmwv9owsps1fvzhv"

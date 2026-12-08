@@ -5,7 +5,6 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -31,11 +30,7 @@ class PingTileService : TileService() {
             openActivityToStartMonitor()
         } else {
             try {
-                if (VpnService.prepare(this) != null) {
-                    openActivityToStartMonitor()
-                } else {
-                    startVpnAndMonitor(preferences)
-                }
+                startMonitor(preferences)
             } catch (exception: RuntimeException) {
                 Log.e(TAG, "Unable to start monitoring from the quick settings tile", exception)
                 Toast.makeText(this, "Could not start PulsePing. Open the app and try again.", Toast.LENGTH_LONG)
@@ -63,17 +58,14 @@ class PingTileService : TileService() {
         }
     }
 
-    private fun startVpnAndMonitor(preferences: android.content.SharedPreferences) {
+    private fun startMonitor(preferences: android.content.SharedPreferences) {
         val host = preferences.getString(PingService.KEY_HOST, "8.8.8.8") ?: "8.8.8.8"
         val target = preferences.getString(PingService.KEY_TARGET_NAME, "Google DNS") ?: "Google DNS"
-        val interval = preferences.getInt(PingService.KEY_INTERVAL_SECONDS, 5)
-        ContextCompat.startForegroundService(this, Intent(this, PingVpnService::class.java))
         ContextCompat.startForegroundService(
             this,
             Intent(this, PingService::class.java).apply {
                 putExtra(PingService.EXTRA_TARGET_NAME, target)
                 putExtra(PingService.EXTRA_HOST, host)
-                putExtra(PingService.EXTRA_INTERVAL_SECONDS, interval)
             }
         )
     }

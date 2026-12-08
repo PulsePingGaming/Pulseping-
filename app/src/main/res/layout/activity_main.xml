@@ -348,7 +348,7 @@
             android:layout_height="48dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/panel_background"
-            android:hint="Hostname or IPv4 address"
+            android:hint="IPv4 address (example: 192.0.2.1)"
             android:inputType="textUri"
             android:paddingStart="14dp"
             android:paddingEnd="14dp"
@@ -357,25 +357,6 @@
             android:textColorHint="@color/text_secondary"
             android:textSize="14sp"
             android:visibility="gone" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:text="PROBE INTERVAL"
-            android:textColor="@color/crimson"
-            android:textSize="10sp"
-            android:textStyle="bold"
-            android:letterSpacing="0.12" />
-        <Spinner
-            android:id="@+id/intervalSpinner"
-            android:layout_width="match_parent"
-            android:layout_height="50dp"
-            android:layout_marginTop="7dp"
-            android:background="@drawable/panel_background"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:popupBackground="@drawable/panel_background" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -407,7 +388,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="Choose a target and interval, then tap START. Stop monitoring here or from the notification. Some networks block ping probes, so a timeout does not always mean the host or internet is offline."
+            android:text="Choose a DNS target, then tap START. TCP 443/53 and UDP keep-alive probes run every 1.5 seconds over the active network. Stop monitoring here or from the notification. Some networks block probes, so a timeout does not always mean the host or internet is offline."
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 
@@ -437,6 +418,17 @@
             android:gravity="center"
             android:text="PINGER"
             android:textColor="@color/crimson"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:letterSpacing="0.08" />
+        <TextView
+            android:id="@+id/navBoost"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="BOOST"
+            android:textColor="@color/text_secondary"
             android:textSize="10sp"
             android:textStyle="bold"
             android:letterSpacing="0.08" />
