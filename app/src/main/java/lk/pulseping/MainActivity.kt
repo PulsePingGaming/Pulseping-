@@ -226,6 +226,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun initLevelPlayAds() {
         try {
+            LevelPlay.setAdaptersDebug(true)
             LevelPlay.init(
                 this,
                 LevelPlayInitRequest.Builder(LEVELPLAY_APP_KEY).build(),
@@ -234,15 +235,124 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
                             try {
-                                initializeBannerAd()
+                                bannerRetryRunnable?.let(uiHandler::removeCallbacks)
+                                bannerRetryRunnable = null
+                                bannerAdView?.destroy()
+                                val banner = LevelPlayBannerAdView(this@MainActivity, BANNER_AD_UNIT)
+                                bannerAdView = banner
+                                banner.setAdSize(LevelPlayAdSize.BANNER)
+                                banner.setBannerListener(object : LevelPlayBannerAdViewListener {
+                                    override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
+                                        runOnUiThread {
+                                            bannerRetryRunnable?.let(uiHandler::removeCallbacks)
+                                            bannerRetryRunnable = null
+                                            unityBannerContainer.visibility = View.VISIBLE
+                                        }
+                                    }
+
+                                    override fun onAdLoadFailed(error: LevelPlayAdError) {
+                                        Log.e(TAG, "LevelPlay banner failed to load: $error")
+                                        runOnUiThread {
+                                            unityBannerContainer.visibility = View.GONE
+                                            if (bannerRetryRunnable == null && !isFinishing && !isDestroyed) {
+                                                bannerRetryRunnable = Runnable {
+                                                    bannerRetryRunnable = null
+                                                    bannerAdView?.loadAd()
+                                                }.also { uiHandler.postDelayed(it, 8_000L) }
+                                            }
+                                        }
+                                    }
+                                })
+                                unityBannerContainer.removeAllViews()
+                                unityBannerContainer.visibility = View.GONE
+                                unityBannerContainer.addView(
+                                    banner,
+                                    FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                )
+                                banner.loadAd()
                             } catch (exception: RuntimeException) {
                                 Log.e(TAG, "Unable to initialize LevelPlay banner", exception)
                             }
                             try {
+                                interstitialRetryRunnable?.let(uiHandler::removeCallbacks)
+                                interstitialRetryRunnable = null
                                 interstitialAd = LevelPlayInterstitialAd(INTERSTITIAL_AD_UNIT).also { ad ->
-                                    ad.setListener(interstitialListener())
+                                    ad.setListener(object : LevelPlayInterstitialAdListener {
+                                        override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
+                                            runOnUiThread {
+                                                isInterstitialReady = true
+                                                isInterstitialLoading = false
+                                            }
+                                        }
+
+                                        override fun onAdLoadFailed(error: LevelPlayAdError) {
+                                            Log.e(TAG, "LevelPlay interstitial failed to load: $error")
+                                            runOnUiThread {
+                                                isInterstitialReady = false
+                                                isInterstitialLoading = false
+                                                if (interstitialRetryRunnable == null && !isFinishing && !isDestroyed) {
+                                                    interstitialRetryRunnable = Runnable {
+                                                        interstitialRetryRunnable = null
+                                                        if (!isFinishing && !isDestroyed) {
+                                                            isInterstitialLoading = true
+                                                            interstitialAd?.loadAd()
+                                                        }
+                                                    }.also { uiHandler.postDelayed(it, 5_000L) }
+                                                }
+                                            }
+                                        }
+
+                                        override fun onAdDisplayed(adInfo: LevelPlayAdInfo) {
+                                            runOnUiThread {
+                                                lastAdShownTime = System.currentTimeMillis()
+                                                getPreferences(MODE_PRIVATE).edit()
+                                                    .putLong(KEY_LAST_UNITY_AD, lastAdShownTime)
+                                                    .apply()
+                                            }
+                                        }
+
+                                        override fun onAdDisplayFailed(
+                                            error: LevelPlayAdError,
+                                            adInfo: LevelPlayAdInfo
+                                        ) {
+                                            Log.e(TAG, "LevelPlay interstitial failed to display: $error")
+                                            runOnUiThread {
+                                                isInterstitialReady = false
+                                                isInterstitialLoading = false
+                                                isInterstitialShowing = false
+                                                if (interstitialRetryRunnable == null && !isFinishing && !isDestroyed) {
+                                                    interstitialRetryRunnable = Runnable {
+                                                        interstitialRetryRunnable = null
+                                                        if (!isFinishing && !isDestroyed) {
+                                                            isInterstitialLoading = true
+                                                            interstitialAd?.loadAd()
+                                                        }
+                                                    }.also { uiHandler.postDelayed(it, 5_000L) }
+                                                }
+                                            }
+                                        }
+
+                                        override fun onAdClosed(adInfo: LevelPlayAdInfo) {
+                                            runOnUiThread {
+                                                interstitialRetryRunnable?.let(uiHandler::removeCallbacks)
+                                                interstitialRetryRunnable = null
+                                                isInterstitialReady = false
+                                                isInterstitialLoading = true
+                                                isInterstitialShowing = false
+                                                interstitialAd?.loadAd()
+                                            }
+                                        }
+
+                                        override fun onAdClicked(adInfo: LevelPlayAdInfo) = Unit
+
+                                        override fun onAdInfoChanged(adInfo: LevelPlayAdInfo) = Unit
+                                    })
                                 }
-                                loadInterstitial()
+                                isInterstitialLoading = true
+                                interstitialAd?.loadAd()
                             } catch (exception: RuntimeException) {
                                 Log.e(TAG, "Unable to initialize LevelPlay interstitial", exception)
                             }
