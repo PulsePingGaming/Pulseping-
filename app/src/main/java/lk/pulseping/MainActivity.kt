@@ -378,7 +378,7 @@ class MainActivity : AppCompatActivity() {
             override fun onAdLoadFailed(error: LevelPlayAdError) {
                 Log.e(TAG, "LevelPlay banner failed to load: $error")
                 runOnUiThread {
-                    setBannerStatus("AD ERR: ${error.errorCode} ${error.errorMessage}")
+                    setBannerStatus("AD ERR: ${error.errorCode} ${error.toString()}")
                     scheduleBannerRetry()
                 }
             }
