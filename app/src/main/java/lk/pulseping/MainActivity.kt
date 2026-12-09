@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.Patterns
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.animation.ValueAnimator
@@ -62,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var signalStrengthValue: TextView
     private var bannerAdView: LevelPlayBannerAdView? = null
     private var bannerRetryRunnable: Runnable? = null
+    private var bannerStatusView: TextView? = null
     private var interstitialAd: LevelPlayInterstitialAd? = null
     private var interstitialRetryRunnable: Runnable? = null
     private lateinit var tabContent: android.widget.FrameLayout
@@ -131,6 +133,19 @@ class MainActivity : AppCompatActivity() {
             reactorInnerRing.setRingIndex(1)
             signalStrengthValue = findViewById(R.id.signalStrengthValue)
             unityBannerContainer = findViewById(R.id.unityBannerContainer)
+            bannerStatusView = TextView(this).apply {
+                text = "AD: INIT..."
+                setTextColor(Color.parseColor("#888888"))
+                textSize = 10f
+                gravity = Gravity.CENTER
+            }
+            unityBannerContainer.addView(
+                bannerStatusView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
             tabContent = findViewById(R.id.tabContent)
             cyberBackground = CyberBackgroundView(this)
             tabContent.addView(
@@ -171,7 +186,12 @@ class MainActivity : AppCompatActivity() {
                         override fun onInitSuccess(configuration: LevelPlayConfiguration) {
                             runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
-                                initializeBannerAd()
+                                try {
+                                    initializeBannerAd()
+                                } catch (exception: Exception) {
+                                    Log.e(TAG, "Unable to initialize LevelPlay banner", exception)
+                                    setBannerStatus("AD ERR: ${exception.message ?: "Banner initialization failed"}")
+                                }
                                 interstitialAd = LevelPlayInterstitialAd(INTERSTITIAL_AD_UNIT).also { ad ->
                                     ad.setListener(interstitialListener())
                                 }
@@ -181,6 +201,7 @@ class MainActivity : AppCompatActivity() {
 
                         override fun onInitFailed(error: LevelPlayInitError) {
                             Log.e(TAG, "LevelPlay initialization failed: $error")
+                            setBannerStatus("AD ERR: ${error.errorCode} ${error.errorMessage}")
                         }
                     }
                 )
@@ -344,17 +365,22 @@ class MainActivity : AppCompatActivity() {
         bannerAdView?.destroy()
         val banner = LevelPlayBannerAdView(this, BANNER_AD_UNIT)
         bannerAdView = banner
-        val adSize = LevelPlayAdSize.createAdaptiveAdSize(this@MainActivity)
-            ?: LevelPlayAdSize.BANNER
-        banner.setAdSize(adSize)
+        banner.setAdSize(LevelPlayAdSize.BANNER)
         banner.setBannerListener(object : LevelPlayBannerAdViewListener {
             override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
-                runOnUiThread { unityBannerContainer.visibility = View.VISIBLE }
+                runOnUiThread {
+                    bannerStatusView?.let(unityBannerContainer::removeView)
+                    bannerStatusView = null
+                    unityBannerContainer.visibility = View.VISIBLE
+                }
             }
 
             override fun onAdLoadFailed(error: LevelPlayAdError) {
                 Log.e(TAG, "LevelPlay banner failed to load: $error")
-                runOnUiThread { scheduleBannerRetry() }
+                runOnUiThread {
+                    setBannerStatus("AD ERR: ${error.errorCode} ${error.errorMessage}")
+                    scheduleBannerRetry()
+                }
             }
         })
         unityBannerContainer.removeAllViews()
@@ -365,7 +391,20 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        bannerStatusView?.let { statusView ->
+            unityBannerContainer.addView(
+                statusView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
         banner.loadAd()
+    }
+
+    private fun setBannerStatus(status: String) {
+        runOnUiThread { bannerStatusView?.text = status }
     }
 
     private fun scheduleBannerRetry() {
