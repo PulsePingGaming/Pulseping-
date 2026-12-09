@@ -15,10 +15,12 @@ import android.graphics.drawable.LayerDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.BatteryManager
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.os.StatFs
 import android.util.Log
 import android.view.Window
 import android.view.WindowManager
@@ -29,10 +31,12 @@ import android.view.ViewGroup.LayoutParams
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.CompoundButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.net.DatagramPacket
@@ -69,11 +73,19 @@ class SuitePages(
     private lateinit var diagnosticsOs: TextView
     private lateinit var diagnosticsPackets: TextView
     private lateinit var ramUsageValue: TextView
-    private lateinit var ramUsageGauge: ProgressBar
-    private lateinit var batteryTemperatureValue: TextView
-    private lateinit var batteryHealthValue: TextView
-    private lateinit var gamingDndButton: Button
-    private lateinit var maxBrightnessButton: Button
+    private lateinit var ramUsageGauge: BoostGaugeView
+    private lateinit var cacheFreedBadge: TextView
+    private lateinit var thermalValue: TextView
+    private lateinit var thermalBadge: TextView
+    private lateinit var storageValue: TextView
+    private lateinit var storageProgress: ProgressBar
+    private lateinit var displayRefreshValue: TextView
+    private lateinit var displayResolutionValue: TextView
+    private lateinit var batteryPercentageValue: TextView
+    private lateinit var batteryVoltageValue: TextView
+    private lateinit var gamingDndSwitch: Switch
+    private lateinit var maxBrightnessSwitch: Switch
+    private lateinit var keepAwakeSwitch: Switch
     private lateinit var dnsScanButton: Button
     private lateinit var dnsScanResult: TextView
     private val detectedDevice by lazy { DeviceDetector.detect(context) }
@@ -85,6 +97,8 @@ class SuitePages(
     private var lastFireSize: Int? = null
     private var brightnessEnabled = false
     private var previousBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    private var memoryBoostAnimating = false
+    private var keepScreenAwake = false
 
     init {
         buildBoostPage()
@@ -96,6 +110,7 @@ class SuitePages(
         dnsScanExecutor.shutdownNow()
         metricAnimators.values.forEach(ValueAnimator::cancel)
         barAnimators.values.forEach(ValueAnimator::cancel)
+        if (keepScreenAwake) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     fun refreshBoostMetrics() {
@@ -105,53 +120,104 @@ class SuitePages(
         if (memoryInfo.totalMem > 0L) {
             val usedBytes = (memoryInfo.totalMem - memoryInfo.availMem).coerceAtLeast(0L)
             val usedPercent = (usedBytes * 100L / memoryInfo.totalMem).toInt().coerceIn(0, 100)
-            ramUsageValue.text = "RAM IN USE  ·  ${usedBytes.toGigabytes()} / ${memoryInfo.totalMem.toGigabytes()} GB  ·  $usedPercent%"
-            ramUsageGauge.progress = usedPercent
+            ramUsageValue.text = "${usedBytes.toGigabytes()} / ${memoryInfo.totalMem.toGigabytes()} GB USED"
+            if (!memoryBoostAnimating) ramUsageGauge.progress = usedPercent
         } else {
-            ramUsageValue.text = "RAM USAGE UNAVAILABLE"
-            ramUsageGauge.progress = 0
+            ramUsageValue.text = "RAM TELEMETRY UNAVAILABLE"
+            if (!memoryBoostAnimating) ramUsageGauge.progress = 0
         }
 
         val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val temperature = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
             ?: Int.MIN_VALUE
-        batteryTemperatureValue.text = if (temperature == Int.MIN_VALUE) {
-            "BATTERY TEMPERATURE  ·  UNAVAILABLE"
+        if (temperature == Int.MIN_VALUE) {
+            thermalValue.text = "--.- °C"
+            thermalBadge.text = "UNAVAILABLE"
+            thermalBadge.setTextColor(color(R.color.text_secondary))
         } else {
-            "BATTERY TEMPERATURE  ·  ${"%.1f".format(java.util.Locale.US, temperature / 10f)} °C"
+            val celsius = temperature / 10f
+            thermalValue.text = "%.1f °C".format(java.util.Locale.US, celsius)
+            val status = when {
+                celsius < 39f -> "OPTIMAL" to 0xFF00C781.toInt()
+                celsius <= 42f -> "WARM" to 0xFFFFB020.toInt()
+                else -> "HOT" to color(R.color.crimson)
+            }
+            thermalBadge.text = status.first
+            thermalBadge.setTextColor(status.second)
         }
-        val health = battery?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN)
-        batteryHealthValue.text = "BATTERY HEALTH  ·  ${batteryHealthLabel(health)}"
-        updateGamingToggleLabels()
+        val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        batteryPercentageValue.text = if (level >= 0 && scale > 0) {
+            "${(level * 100 / scale).coerceIn(0, 100)}%"
+        } else {
+            "--%"
+        }
+        val voltage = battery?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+        batteryVoltageValue.text = if (voltage > 0) "$voltage mV" else "-- mV"
+
+        val statFs = StatFs(Environment.getDataDirectory().path)
+        val totalStorage = statFs.totalBytes.coerceAtLeast(0L)
+        val freeStorage = statFs.availableBytes.coerceIn(0L, totalStorage)
+        storageValue.text = "${freeStorage.toGigabytes()} GB FREE  /  ${totalStorage.toGigabytes()} GB"
+        val usedPercent = if (totalStorage > 0L) {
+            ((totalStorage - freeStorage) * 100L / totalStorage).toInt()
+        } else 0
+        storageProgress.progress = usedPercent
+
+        @Suppress("DEPRECATION")
+        val display = context.getSystemService(WindowManager::class.java)?.defaultDisplay
+        val refreshRate = display?.refreshRate ?: 60f
+        displayRefreshValue.text = when {
+            refreshRate >= 110f -> "120 Hz"
+            refreshRate >= 85f -> "90 Hz"
+            else -> "60 Hz"
+        }
+        @Suppress("DEPRECATION")
+        val mode = display?.mode
+        displayResolutionValue.text = mode?.let { "${it.physicalWidth} × ${it.physicalHeight}" } ?: "Resolution unavailable"
+        updateGamingToggleStates()
     }
 
     private fun buildBoostPage() {
         val root = content(boostPage)
-        addHeader(root, "BOOST CONTROL", "ANDROID-MANAGED PERFORMANCE TOOLS.")
+        root.setPadding(dp(18), dp(18), dp(18), dp(88))
+        addHeader(root, "ROG PERFORMANCE COCKPIT", "REDMAGIC-INSPIRED LIVE GAMING TELEMETRY.")
 
-        addSectionTitle(root, "LIVE RAM & CACHE")
+        addSectionTitle(root, "MEMORY SYSTEM  ·  LIVE")
         val ramCard = card(root)
-        ramUsageValue = text("RAM USAGE  ·  CHECKING", 12, R.color.text_primary, true)
-        ramCard.addView(ramUsageValue, matchWrap(dp(30)))
-        ramUsageGauge = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progressTintList = android.content.res.ColorStateList.valueOf(color(R.color.neon_green))
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(color(R.color.border))
+        ramUsageGauge = BoostGaugeView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(160), dp(160)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
         }
-        ramCard.addView(ramUsageGauge, matchWrap(dp(8)))
-        val ramScanStatus = text(
-            "Scans system RAM and clears PulsePing temporary cache only.",
-            11,
-            R.color.text_secondary
-        )
-        ramCard.addView(ramScanStatus, matchWrap(dp(38)))
-        val ramBoostButton = button("BOOST RAM & CACHE")
-        ramCard.addView(ramBoostButton, matchWrap(dp(48)))
+        ramCard.addView(ramUsageGauge)
+        ramUsageValue = text("RAM TELEMETRY  ·  CHECKING", 11, R.color.text_secondary, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        ramCard.addView(ramUsageValue, matchWrap(dp(28)))
+        val ramBoostButton = text("⚡  BOOST RAM & CACHE", 13, R.color.text_primary, true).apply {
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            elevation = dp(6).toFloat()
+            background = background(R.color.crimson, R.color.crimson, 24)
+        }
+        ramCard.addView(ramBoostButton, matchWrap(dp(50)))
+        cacheFreedBadge = text("⚡ Freed Background Cache", 11, R.color.neon_green, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = background(R.color.surface_alt, R.color.neon_green, 18)
+            visibility = View.GONE
+        }
+        ramCard.addView(cacheFreedBadge, matchWrap(dp(38)))
         ramBoostButton.setOnClickListener {
             ramBoostButton.isEnabled = false
-            ramScanStatus.text = "SCANNING MEMORY · CLEANING APP CACHE"
-            ValueAnimator.ofInt(0, 100).apply {
-                duration = MEMORY_SCAN_DURATION_MILLIS
+            cacheFreedBadge.visibility = View.GONE
+            memoryBoostAnimating = true
+            val current = ramUsageGauge.progress
+            ValueAnimator.ofInt(current, 0).apply {
+                duration = 500L
                 addUpdateListener { ramUsageGauge.progress = it.animatedValue as Int }
                 doOnEnd {
                     val failedDeletes = try {
@@ -162,48 +228,104 @@ class SuitePages(
                         Log.e(TAG, "Unable to clear PulsePing temporary cache", exception)
                         1
                     }
-                    ramBoostButton.isEnabled = true
-                    refreshBoostMetrics()
-                    ramScanStatus.text = if (failedDeletes == 0) {
-                        "SCAN COMPLETE · ANDROID MANAGES OTHER APPS' MEMORY."
-                    } else {
-                        "CACHE CLEANUP INCOMPLETE · CHECK DEVICE STORAGE PERMISSIONS."
-                    }
-                    if (failedDeletes == 0) {
-                        toast("PulsePing cache cleared. Android manages other apps' memory.")
-                    } else {
-                        toast("Some PulsePing cache files could not be cleared.")
+                    val memoryInfo = ActivityManager.MemoryInfo()
+                    context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memoryInfo)
+                    val measuredUsage = if (memoryInfo.totalMem > 0L) {
+                        ((memoryInfo.totalMem - memoryInfo.availMem).coerceAtLeast(0L) * 100L /
+                            memoryInfo.totalMem).toInt().coerceIn(0, 100)
+                    } else 0
+                    ValueAnimator.ofInt(0, measuredUsage).apply {
+                        duration = 650L
+                        addUpdateListener { ramUsageGauge.progress = it.animatedValue as Int }
+                        doOnEnd {
+                            memoryBoostAnimating = false
+                            ramBoostButton.isEnabled = true
+                            refreshBoostMetrics()
+                            if (failedDeletes == 0) {
+                                cacheFreedBadge.visibility = View.VISIBLE
+                                toast("PulsePing cache cleared. Android manages other apps' memory.")
+                            } else {
+                                toast("Some PulsePing cache files could not be cleared.")
+                            }
+                        }
+                        start()
                     }
                 }
                 start()
             }
         }
 
-        addSectionTitle(root, "BATTERY THERMALS")
-        val batteryCard = card(root)
-        batteryTemperatureValue = text("BATTERY TEMPERATURE  ·  CHECKING", 13, R.color.text_primary, true)
-        batteryHealthValue = text("BATTERY HEALTH  ·  CHECKING", 12, R.color.text_secondary)
-        batteryCard.addView(batteryTemperatureValue, matchWrap(dp(30)))
-        batteryCard.addView(batteryHealthValue, matchWrap(dp(28)))
-        batteryCard.addView(
-            text("High temperature can trigger thermal throttling; allow the device to cool.", 11, R.color.text_secondary),
-            matchWrap(dp(38))
-        )
+        addSectionTitle(root, "LIVE HARDWARE TELEMETRY")
+        val telemetryRowOne = telemetryRow(root)
+        val thermalCard = telemetryCard(telemetryRowOne, "♨", "THERMAL GUARD")
+        val thermalLine = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        thermalValue = text("--.- °C", 20, R.color.text_primary, true)
+        thermalLine.addView(thermalValue, LinearLayout.LayoutParams(0, dp(32), 1f))
+        thermalBadge = text("CHECKING", 9, R.color.neon_green, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            background = background(R.color.surface_alt, R.color.border, 10)
+        }
+        thermalLine.addView(thermalBadge)
+        thermalCard.addView(thermalLine, matchWrap(dp(38)))
+        thermalCard.addView(text("BATTERY TEMPERATURE", 9, R.color.text_secondary, true), matchWrap(dp(20)))
+
+        val storageCard = telemetryCard(telemetryRowOne, "▤", "STORAGE SPACE")
+        storageValue = text("CHECKING STORAGE", 11, R.color.text_primary, true)
+        storageCard.addView(storageValue, matchWrap(dp(36)))
+        storageProgress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = android.content.res.ColorStateList.valueOf(color(R.color.crimson))
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(color(R.color.border))
+        }
+        storageCard.addView(storageProgress, matchWrap(dp(6)))
+
+        val telemetryRowTwo = telemetryRow(root)
+        val displayCard = telemetryCard(telemetryRowTwo, "▣", "DISPLAY ENGINE")
+        displayRefreshValue = text("60 Hz", 20, R.color.text_primary, true)
+        displayCard.addView(displayRefreshValue, matchWrap(dp(30)))
+        displayResolutionValue = text("CHECKING RESOLUTION", 10, R.color.text_secondary, true)
+        displayCard.addView(displayResolutionValue, matchWrap(dp(24)))
+
+        val batteryCard = telemetryCard(telemetryRowTwo, "ϟ", "BATTERY POWER")
+        batteryPercentageValue = text("--%", 20, R.color.text_primary, true)
+        batteryCard.addView(batteryPercentageValue, matchWrap(dp(30)))
+        batteryVoltageValue = text("-- mV", 10, R.color.text_secondary, true)
+        batteryCard.addView(batteryVoltageValue, matchWrap(dp(24)))
 
         addSectionTitle(root, "GAMING QUICK TOGGLES")
-        val gamingCard = card(root)
-        gamingDndButton = button("GAMING DND MODE")
-        maxBrightnessButton = button("MAX BRIGHTNESS (100%)")
-        gamingCard.addView(gamingDndButton, matchWrap(dp(48)))
-        gamingCard.addView(maxBrightnessButton, matchWrap(dp(48)))
-        gamingDndButton.setOnClickListener { toggleGamingDnd() }
-        maxBrightnessButton.setOnClickListener { toggleMaxBrightness() }
+        gamingDndSwitch = addToggleCard(
+            root,
+            "◉",
+            "GAMING DND MODE",
+            "Silence incoming calls & pop-up alerts"
+        ) { enabled -> setGamingDnd(enabled) }
+        maxBrightnessSwitch = addToggleCard(
+            root,
+            "☼",
+            "MAX BRIGHTNESS (100%)",
+            "Lock peak screen visibility for matches"
+        ) { enabled -> setMaxBrightness(enabled) }
+        keepAwakeSwitch = addToggleCard(
+            root,
+            "◷",
+            "KEEP SCREEN AWAKE",
+            "Prevent screen dimming while in lobby"
+        ) { enabled ->
+            keepScreenAwake = enabled
+            if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            true
+        }
 
         addSectionTitle(root, "NETWORK MODE")
         val networkCard = card(root)
         networkCard.addView(
             text("Opens Android's radio settings where supported. Carrier and device policies control available modes.", 11, R.color.text_secondary),
-            matchWrap(dp(46))
+            matchWrap(dp(54))
         )
         networkCard.addView(button("4G LTE ONLY  ·  NETWORK LOCK").apply {
             setOnClickListener { openNetworkLockSettings() }
@@ -211,13 +333,13 @@ class SuitePages(
         refreshBoostMetrics()
     }
 
-    private fun toggleGamingDnd() {
+    private fun setGamingDnd(enabled: Boolean): Boolean {
         val notificationManager = context.getSystemService(NotificationManager::class.java)
         if (notificationManager == null) {
             toast("Notification controls are unavailable on this device.")
-            return
+            return false
         }
-        if (!notificationManager.isNotificationPolicyAccessGranted) {
+        if (enabled && !notificationManager.isNotificationPolicyAccessGranted) {
             toast("Allow PulsePing notification access to enable Gaming DND.")
             try {
                 context.startActivity(
@@ -228,28 +350,24 @@ class SuitePages(
                 Log.e(TAG, "Unable to open notification policy settings", exception)
                 toast("Unable to open notification policy settings.")
             }
-            return
+            return false
         }
 
         try {
-            val filter = if (
-                notificationManager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_PRIORITY
-            ) {
-                NotificationManager.INTERRUPTION_FILTER_ALL
-            } else {
-                NotificationManager.INTERRUPTION_FILTER_PRIORITY
-            }
+            val filter = if (enabled) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            else NotificationManager.INTERRUPTION_FILTER_ALL
             notificationManager.setInterruptionFilter(filter)
-            updateGamingToggleLabels()
+            return true
         } catch (exception: SecurityException) {
             Log.e(TAG, "Unable to change Gaming DND mode", exception)
             toast("Android denied the Gaming DND change.")
+            return false
         }
     }
 
-    private fun toggleMaxBrightness() {
+    private fun setMaxBrightness(enabled: Boolean): Boolean {
         val attributes = window.attributes
-        if (brightnessEnabled) {
+        if (!enabled) {
             attributes.screenBrightness = previousBrightness
             brightnessEnabled = false
         } else {
@@ -258,30 +376,39 @@ class SuitePages(
             brightnessEnabled = true
         }
         window.attributes = attributes
-        updateGamingToggleLabels()
+        return true
     }
 
-    private fun updateGamingToggleLabels() {
-        if (!::gamingDndButton.isInitialized) return
+    private fun updateGamingToggleStates() {
+        if (!::gamingDndSwitch.isInitialized) return
         val notificationManager = context.getSystemService(NotificationManager::class.java)
         val dndOn = notificationManager?.isNotificationPolicyAccessGranted == true &&
             notificationManager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_PRIORITY
-        gamingDndButton.text = if (dndOn) "GAMING DND MODE  ·  ON" else "GAMING DND MODE"
-        maxBrightnessButton.text = if (brightnessEnabled) {
-            "MAX BRIGHTNESS (100%)  ·  ON"
-        } else {
-            "MAX BRIGHTNESS (100%)"
+        gamingDndSwitch.setOnCheckedChangeListener(null)
+        gamingDndSwitch.isChecked = dndOn
+        attachGamingDndListener()
+        maxBrightnessSwitch.setOnCheckedChangeListener(null)
+        maxBrightnessSwitch.isChecked = brightnessEnabled
+        keepAwakeSwitch.setOnCheckedChangeListener(null)
+        keepAwakeSwitch.isChecked = keepScreenAwake
+        maxBrightnessSwitch.setOnCheckedChangeListener { _, checked -> setMaxBrightness(checked) }
+        keepAwakeSwitch.setOnCheckedChangeListener { _, checked ->
+            keepScreenAwake = checked
+            if (checked) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
-    private fun batteryHealthLabel(health: Int?): String = when (health) {
-        BatteryManager.BATTERY_HEALTH_GOOD -> "GOOD"
-        BatteryManager.BATTERY_HEALTH_OVERHEAT -> "OVERHEATING"
-        BatteryManager.BATTERY_HEALTH_DEAD -> "DEAD"
-        BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "OVER VOLTAGE"
-        BatteryManager.BATTERY_HEALTH_COLD -> "COLD"
-        BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "FAULT REPORTED"
-        else -> "UNKNOWN"
+    private fun attachGamingDndListener() {
+        gamingDndSwitch.setOnCheckedChangeListener(object : CompoundButton.OnCheckedChangeListener {
+            override fun onCheckedChanged(button: CompoundButton, checked: Boolean) {
+                if (!setGamingDnd(checked)) {
+                    button.setOnCheckedChangeListener(null)
+                    button.isChecked = false
+                    button.setOnCheckedChangeListener(this)
+                }
+            }
+        })
     }
 
     private fun Long.toGigabytes(): String =
@@ -911,6 +1038,94 @@ class SuitePages(
         parent.addView(text(subtitle, 10, R.color.text_secondary, true), matchWrap(dp(24)))
     }
 
+    private fun telemetryRow(parent: LinearLayout): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 2f
+            parent.addView(this, matchWrap().apply {
+                bottomMargin = dp(8)
+            })
+        }
+
+    private fun telemetryCard(parent: LinearLayout, icon: String, title: String): LinearLayout {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(11), dp(10), dp(11), dp(10))
+            background = background(R.color.surface, R.color.crimson, 14)
+            minimumHeight = dp(116)
+        }
+        parent.addView(card, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(4)
+            marginEnd = dp(4)
+        })
+        val heading = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        heading.addView(text(icon, 14, R.color.crimson, true), LinearLayout.LayoutParams(dp(20), dp(22)))
+        heading.addView(text(title, 9, R.color.text_secondary, true), LinearLayout.LayoutParams(0, dp(22), 1f))
+        card.addView(heading, matchWrap(dp(24)))
+        return card
+    }
+
+    private fun addToggleCard(
+        parent: LinearLayout,
+        icon: String,
+        title: String,
+        subtitle: String,
+        onChange: (Boolean) -> Boolean
+    ): Switch {
+        val toggleCard = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(13), dp(10), dp(12), dp(10))
+            background = background(R.color.surface, R.color.border, 14)
+        }
+        parent.addView(toggleCard, matchWrap(dp(76)).apply {
+            bottomMargin = dp(8)
+        })
+        toggleCard.addView(text(icon, 20, R.color.crimson, true).apply {
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(dp(34), dp(44)))
+        val copy = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        copy.addView(text(title, 11, R.color.text_primary, true), matchWrap(dp(23)))
+        copy.addView(text(subtitle, 9, R.color.text_secondary), matchWrap(dp(20)))
+        toggleCard.addView(copy, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(5)
+        })
+        val toggle = Switch(context).apply {
+            showText = false
+            thumbTintList = android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(color(R.color.crimson), color(R.color.text_secondary))
+            )
+            trackTintList = android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(
+                    android.graphics.Color.argb(150, 255, 30, 66),
+                    android.graphics.Color.argb(90, 169, 148, 154)
+                )
+            )
+        }
+        toggleCard.addView(toggle, LinearLayout.LayoutParams(
+            LayoutParams.WRAP_CONTENT,
+            LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(4) })
+        toggle.setOnCheckedChangeListener(object : CompoundButton.OnCheckedChangeListener {
+            override fun onCheckedChanged(button: CompoundButton, checked: Boolean) {
+                if (!onChange(checked)) {
+                    button.setOnCheckedChangeListener(null)
+                    button.isChecked = false
+                    button.setOnCheckedChangeListener(this)
+                }
+            }
+        })
+        return toggle
+    }
+
     private fun addSectionTitle(parent: LinearLayout, label: String) {
         parent.addView(text(label, 10, R.color.crimson, true).apply {
             letterSpacing = 0.1f
@@ -1015,7 +1230,6 @@ class SuitePages(
 
     companion object {
         private const val TAG = "PulsePingSuite"
-        private const val MEMORY_SCAN_DURATION_MILLIS = 1_200L
         private const val DNS_SCAN_PORT = 53
         private const val DNS_SCAN_TIMEOUT_MILLIS = 1_200
         private val DNS_SCAN_TARGETS = listOf(

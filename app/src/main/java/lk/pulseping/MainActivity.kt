@@ -12,7 +12,6 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.Patterns
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.animation.ValueAnimator
@@ -63,7 +62,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var signalStrengthValue: TextView
     private var bannerAdView: LevelPlayBannerAdView? = null
     private var bannerRetryRunnable: Runnable? = null
-    private var bannerStatusView: TextView? = null
     private var interstitialAd: LevelPlayInterstitialAd? = null
     private var interstitialRetryRunnable: Runnable? = null
     private lateinit var tabContent: android.widget.FrameLayout
@@ -78,6 +76,7 @@ class MainActivity : AppCompatActivity() {
     private var screenInitialized = false
     private var isInterstitialReady = false
     private var isInterstitialLoading = false
+    private var isInterstitialShowing = false
     private var lastAdShownTime = 0L
     private val uiHandler = Handler(Looper.getMainLooper())
     private val refreshTask = object : Runnable {
@@ -133,19 +132,6 @@ class MainActivity : AppCompatActivity() {
             reactorInnerRing.setRingIndex(1)
             signalStrengthValue = findViewById(R.id.signalStrengthValue)
             unityBannerContainer = findViewById(R.id.unityBannerContainer)
-            bannerStatusView = TextView(this).apply {
-                text = "AD: INIT..."
-                setTextColor(Color.parseColor("#888888"))
-                textSize = 10f
-                gravity = Gravity.CENTER
-            }
-            unityBannerContainer.addView(
-                bannerStatusView,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
             tabContent = findViewById(R.id.tabContent)
             cyberBackground = CyberBackgroundView(this)
             tabContent.addView(
@@ -161,6 +147,7 @@ class MainActivity : AppCompatActivity() {
 
             configureSpinners()
             configureBottomNavigation()
+            initLevelPlayAds()
             powerButton.setOnClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 it.animate().scaleX(0.94f).scaleY(0.94f).setDuration(65L).withEndAction {
@@ -177,36 +164,6 @@ class MainActivity : AppCompatActivity() {
             screenInitialized = true
             if (intent.getBooleanExtra(EXTRA_START_FROM_TILE, false)) {
                 uiHandler.post { if (!isFinishing) toggleMonitor() }
-            }
-            try {
-                LevelPlay.init(
-                    this,
-                    LevelPlayInitRequest.Builder(LEVELPLAY_APP_KEY).build(),
-                    object : LevelPlayInitListener {
-                        override fun onInitSuccess(configuration: LevelPlayConfiguration) {
-                            runOnUiThread {
-                                if (isFinishing || isDestroyed) return@runOnUiThread
-                                try {
-                                    initializeBannerAd()
-                                } catch (exception: Exception) {
-                                    Log.e(TAG, "Unable to initialize LevelPlay banner", exception)
-                                    setBannerStatus("AD ERR: ${exception.message ?: "Banner initialization failed"}")
-                                }
-                                interstitialAd = LevelPlayInterstitialAd(INTERSTITIAL_AD_UNIT).also { ad ->
-                                    ad.setListener(interstitialListener())
-                                }
-                                loadInterstitial()
-                            }
-                        }
-
-                        override fun onInitFailed(error: LevelPlayInitError) {
-                            Log.e(TAG, "LevelPlay initialization failed: $error")
-                            setBannerStatus("AD ERR: ${error.errorCode} ${error.errorMessage}")
-                        }
-                    }
-                )
-            } catch (exception: RuntimeException) {
-                Log.e(TAG, "Unable to initialize LevelPlay", exception)
             }
         } catch (exception: RuntimeException) {
             Log.e(TAG, "Unable to initialize the main screen", exception)
@@ -264,6 +221,41 @@ class MainActivity : AppCompatActivity() {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 customHostInput.visibility = if (position == TARGET_CUSTOM) View.VISIBLE else View.GONE
             }
+        }
+    }
+
+    private fun initLevelPlayAds() {
+        try {
+            LevelPlay.init(
+                this,
+                LevelPlayInitRequest.Builder(LEVELPLAY_APP_KEY).build(),
+                object : LevelPlayInitListener {
+                    override fun onInitSuccess(configuration: LevelPlayConfiguration) {
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            try {
+                                initializeBannerAd()
+                            } catch (exception: RuntimeException) {
+                                Log.e(TAG, "Unable to initialize LevelPlay banner", exception)
+                            }
+                            try {
+                                interstitialAd = LevelPlayInterstitialAd(INTERSTITIAL_AD_UNIT).also { ad ->
+                                    ad.setListener(interstitialListener())
+                                }
+                                loadInterstitial()
+                            } catch (exception: RuntimeException) {
+                                Log.e(TAG, "Unable to initialize LevelPlay interstitial", exception)
+                            }
+                        }
+                    }
+
+                    override fun onInitFailed(error: LevelPlayInitError) {
+                        Log.e(TAG, "LevelPlay initialization failed: $error")
+                    }
+                }
+            )
+        } catch (exception: RuntimeException) {
+            Log.e(TAG, "Unable to initialize LevelPlay", exception)
         }
     }
 
@@ -353,8 +345,17 @@ class MainActivity : AppCompatActivity() {
             now - lastAdShownTime >= INTERSTITIAL_COOLDOWN_MILLIS
         ) {
             isInterstitialReady = false
-            ad.showAd(this)
-        } else if (!isInterstitialReady && !isInterstitialLoading && interstitialRetryRunnable == null) {
+            isInterstitialShowing = true
+            try {
+                ad.showAd(this)
+            } catch (exception: RuntimeException) {
+                isInterstitialShowing = false
+                Log.e(TAG, "Unable to show LevelPlay interstitial", exception)
+                loadInterstitial()
+            }
+        } else if (!isInterstitialReady && !isInterstitialLoading &&
+            !isInterstitialShowing && interstitialRetryRunnable == null
+        ) {
             loadInterstitial()
         }
     }
@@ -369,8 +370,6 @@ class MainActivity : AppCompatActivity() {
         banner.setBannerListener(object : LevelPlayBannerAdViewListener {
             override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
                 runOnUiThread {
-                    bannerStatusView?.let(unityBannerContainer::removeView)
-                    bannerStatusView = null
                     unityBannerContainer.visibility = View.VISIBLE
                 }
             }
@@ -378,12 +377,13 @@ class MainActivity : AppCompatActivity() {
             override fun onAdLoadFailed(error: LevelPlayAdError) {
                 Log.e(TAG, "LevelPlay banner failed to load: $error")
                 runOnUiThread {
-                    setBannerStatus("AD ERR: ${error.toString()}")
+                    unityBannerContainer.visibility = View.GONE
                     scheduleBannerRetry()
                 }
             }
         })
         unityBannerContainer.removeAllViews()
+        unityBannerContainer.visibility = View.GONE
         unityBannerContainer.addView(
             banner,
             FrameLayout.LayoutParams(
@@ -391,20 +391,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
-        bannerStatusView?.let { statusView ->
-            unityBannerContainer.addView(
-                statusView,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
-        }
         banner.loadAd()
-    }
-
-    private fun setBannerStatus(status: String) {
-        runOnUiThread { bannerStatusView?.text = status }
     }
 
     private fun scheduleBannerRetry() {
@@ -416,7 +403,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadInterstitial() {
-        if (isInterstitialReady || isInterstitialLoading || isFinishing || isDestroyed) return
+        if (isInterstitialReady || isInterstitialLoading || isInterstitialShowing ||
+            isFinishing || isDestroyed
+        ) return
         interstitialRetryRunnable?.let(uiHandler::removeCallbacks)
         interstitialRetryRunnable = null
         val ad = interstitialAd ?: return
@@ -466,6 +455,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 isInterstitialReady = false
                 isInterstitialLoading = false
+                isInterstitialShowing = false
                 scheduleInterstitialReload()
             }
         }
@@ -474,6 +464,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 isInterstitialReady = false
                 isInterstitialLoading = false
+                isInterstitialShowing = false
                 loadInterstitial()
             }
         }
@@ -778,7 +769,7 @@ class MainActivity : AppCompatActivity() {
         private const val INTERSTITIAL_AD_UNIT = "dmwv9owsps1fvzhv"
         private const val BANNER_AD_UNIT = "gtd94chrudkigc4l"
         private const val INTERSTITIAL_COOLDOWN_MILLIS = 15_000L
-        private const val AD_RETRY_MILLIS = 8_000L
+        private const val AD_RETRY_MILLIS = 6_000L
         private const val HIGH_PING_MILLIS = 180L
         private const val COLOR_TRANSITION_MILLIS = 260L
         private const val ALERT_FLASH_MILLIS = 450L
