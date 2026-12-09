@@ -64,7 +64,6 @@ class MainActivity : AppCompatActivity() {
     private var bannerRetryRunnable: Runnable? = null
     private var interstitialAd: LevelPlayInterstitialAd? = null
     private var interstitialRetryRunnable: Runnable? = null
-    private var interstitialRetryDelayMillis = INTERSTITIAL_RETRY_INITIAL_MILLIS
     private lateinit var tabContent: android.widget.FrameLayout
     private lateinit var suitePages: SuitePages
     private var selectedTab = TAB_PINGER
@@ -345,7 +344,9 @@ class MainActivity : AppCompatActivity() {
         bannerAdView?.destroy()
         val banner = LevelPlayBannerAdView(this, BANNER_AD_UNIT)
         bannerAdView = banner
-        banner.setAdSize(LevelPlayAdSize.BANNER)
+        val adSize = LevelPlayAdSize.createAdaptiveAdSize(this@MainActivity)
+            ?: LevelPlayAdSize.BANNER
+        banner.setAdSize(adSize)
         banner.setBannerListener(object : LevelPlayBannerAdViewListener {
             override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
                 runOnUiThread { unityBannerContainer.visibility = View.VISIBLE }
@@ -372,7 +373,7 @@ class MainActivity : AppCompatActivity() {
         bannerRetryRunnable = Runnable {
             bannerRetryRunnable = null
             bannerAdView?.loadAd()
-        }.also { uiHandler.postDelayed(it, BANNER_RETRY_MILLIS) }
+        }.also { uiHandler.postDelayed(it, AD_RETRY_MILLIS) }
     }
 
     private fun loadInterstitial() {
@@ -386,13 +387,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun scheduleInterstitialReload() {
         if (isFinishing || isDestroyed || interstitialRetryRunnable != null) return
-        val delayMillis = interstitialRetryDelayMillis
-        interstitialRetryDelayMillis = (interstitialRetryDelayMillis * 2)
-            .coerceAtMost(INTERSTITIAL_RETRY_MAX_MILLIS)
         interstitialRetryRunnable = Runnable {
             interstitialRetryRunnable = null
             loadInterstitial()
-        }.also { uiHandler.postDelayed(it, delayMillis) }
+        }.also { uiHandler.postDelayed(it, AD_RETRY_MILLIS) }
     }
 
     private fun interstitialListener() = object : LevelPlayInterstitialAdListener {
@@ -400,7 +398,6 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 isInterstitialReady = true
                 isInterstitialLoading = false
-                interstitialRetryDelayMillis = INTERSTITIAL_RETRY_INITIAL_MILLIS
             }
         }
 
@@ -438,7 +435,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 isInterstitialReady = false
                 isInterstitialLoading = false
-                scheduleInterstitialReload()
+                loadInterstitial()
             }
         }
 
@@ -741,10 +738,8 @@ class MainActivity : AppCompatActivity() {
         private const val LEVELPLAY_APP_KEY = "2a1e63d85"
         private const val INTERSTITIAL_AD_UNIT = "dmwv9owsps1fvzhv"
         private const val BANNER_AD_UNIT = "gtd94chrudkigc4l"
-        private const val INTERSTITIAL_COOLDOWN_MILLIS = 45_000L
-        private const val BANNER_RETRY_MILLIS = 10_000L
-        private const val INTERSTITIAL_RETRY_INITIAL_MILLIS = 1_000L
-        private const val INTERSTITIAL_RETRY_MAX_MILLIS = 60_000L
+        private const val INTERSTITIAL_COOLDOWN_MILLIS = 15_000L
+        private const val AD_RETRY_MILLIS = 8_000L
         private const val HIGH_PING_MILLIS = 180L
         private const val COLOR_TRANSITION_MILLIS = 260L
         private const val ALERT_FLASH_MILLIS = 450L
