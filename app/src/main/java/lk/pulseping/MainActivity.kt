@@ -1,19 +1,26 @@
 package lk.pulseping
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.Patterns
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.animation.ValueAnimator
 import android.animation.ObjectAnimator
 import android.widget.AdapterView
@@ -27,18 +34,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.appcompat.app.AppCompatActivity
-import com.unity3d.mediation.LevelPlay
-import com.unity3d.mediation.LevelPlayAdSize
-import com.unity3d.mediation.LevelPlayAdError
-import com.unity3d.mediation.LevelPlayAdInfo
-import com.unity3d.mediation.LevelPlayConfiguration
-import com.unity3d.mediation.LevelPlayInitError
-import com.unity3d.mediation.LevelPlayInitListener
-import com.unity3d.mediation.LevelPlayInitRequest
-import com.unity3d.mediation.banner.LevelPlayBannerAdView
-import com.unity3d.mediation.banner.LevelPlayBannerAdViewListener
-import com.unity3d.mediation.interstitial.LevelPlayInterstitialAd
-import com.unity3d.mediation.interstitial.LevelPlayInterstitialAdListener
 
 class MainActivity : AppCompatActivity() {
     private lateinit var preferences: SharedPreferences
@@ -60,10 +55,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var reactorInnerRing: SegmentedReactorRingView
     private lateinit var cyberBackground: CyberBackgroundView
     private lateinit var signalStrengthValue: TextView
-    private var bannerAdView: LevelPlayBannerAdView? = null
-    private var bannerRetryRunnable: Runnable? = null
-    private var interstitialAd: LevelPlayInterstitialAd? = null
-    private var interstitialRetryRunnable: Runnable? = null
+    private var adsterraBannerWebView: WebView? = null
+    private var lastBannerReloadAt = 0L
     private lateinit var tabContent: android.widget.FrameLayout
     private lateinit var suitePages: SuitePages
     private var selectedTab = TAB_PINGER
@@ -74,10 +67,6 @@ class MainActivity : AppCompatActivity() {
     private var alertAnimator: ObjectAnimator? = null
     private var pendingServiceIntent: Intent? = null
     private var screenInitialized = false
-    private var isInterstitialReady = false
-    private var isInterstitialLoading = false
-    private var isInterstitialShowing = false
-    private var lastAdShownTime = 0L
     private val uiHandler = Handler(Looper.getMainLooper())
     private val refreshTask = object : Runnable {
         override fun run() {
@@ -142,12 +131,9 @@ class MainActivity : AppCompatActivity() {
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
-            lastAdShownTime = getPreferences(MODE_PRIVATE)
-                .getLong(KEY_LAST_UNITY_AD, 0L)
-
             configureSpinners()
             configureBottomNavigation()
-            initLevelPlayAds()
+            initializeAdsterraBanner()
             powerButton.setOnClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 it.animate().scaleX(0.94f).scaleY(0.94f).setDuration(65L).withEndAction {
@@ -174,7 +160,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        bannerAdView?.resumeAutoRefresh()
+        adsterraBannerWebView?.onResume()
         if (screenInitialized) {
             cyberBackground.setActive(true)
             uiHandler.post(refreshTask)
@@ -182,7 +168,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        bannerAdView?.pauseAutoRefresh()
+        adsterraBannerWebView?.onPause()
         uiHandler.removeCallbacks(refreshTask)
         if (screenInitialized) {
             pulseRadar.setActive(false)
@@ -194,12 +180,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         if (::suitePages.isInitialized) suitePages.destroy()
-        bannerRetryRunnable?.let(uiHandler::removeCallbacks)
-        bannerRetryRunnable = null
-        bannerAdView?.destroy()
-        bannerAdView = null
-        interstitialRetryRunnable?.let(uiHandler::removeCallbacks)
-        interstitialRetryRunnable = null
+        adsterraBannerWebView?.let { webView ->
+            webView.stopLoading()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
+        adsterraBannerWebView = null
         super.onDestroy()
     }
 
@@ -224,140 +210,65 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun initLevelPlayAds() {
-        try {
-            LevelPlay.init(
-                this,
-                LevelPlayInitRequest.Builder(LEVELPLAY_APP_KEY).build(),
-                object : LevelPlayInitListener {
-                    override fun onInitSuccess(configuration: LevelPlayConfiguration) {
-                        runOnUiThread {
-                            if (isFinishing || isDestroyed) return@runOnUiThread
-                            try {
-                                interstitialRetryRunnable?.let(uiHandler::removeCallbacks)
-                                interstitialRetryRunnable = null
-                                interstitialAd = LevelPlayInterstitialAd(INTERSTITIAL_AD_UNIT).also { ad ->
-                                    ad.setListener(object : LevelPlayInterstitialAdListener {
-                                        override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
-                                            runOnUiThread {
-                                                isInterstitialReady = true
-                                                isInterstitialLoading = false
-                                            }
-                                        }
-
-                                        override fun onAdLoadFailed(error: LevelPlayAdError) {
-                                            Log.e(TAG, "LevelPlay interstitial failed to load: $error")
-                                            runOnUiThread {
-                                                isInterstitialReady = false
-                                                isInterstitialLoading = false
-                                                if (interstitialRetryRunnable == null &&
-                                                    !isFinishing && !isDestroyed
-                                                ) {
-                                                    interstitialRetryRunnable = Runnable {
-                                                        interstitialRetryRunnable = null
-                                                        if (!isFinishing && !isDestroyed) {
-                                                            isInterstitialLoading = true
-                                                            interstitialAd?.loadAd()
-                                                        }
-                                                    }.also { uiHandler.postDelayed(it, 4_000L) }
-                                                }
-                                            }
-                                        }
-
-                                        override fun onAdDisplayed(adInfo: LevelPlayAdInfo) {
-                                            runOnUiThread {
-                                                getPreferences(MODE_PRIVATE).edit()
-                                                    .putLong(KEY_LAST_UNITY_AD, lastAdShownTime)
-                                                    .apply()
-                                            }
-                                        }
-
-                                        override fun onAdDisplayFailed(
-                                            error: LevelPlayAdError,
-                                            adInfo: LevelPlayAdInfo
-                                        ) {
-                                            Log.e(TAG, "LevelPlay interstitial failed to display: $error")
-                                            runOnUiThread {
-                                                isInterstitialReady = false
-                                                isInterstitialShowing = false
-                                                isInterstitialLoading = true
-                                                interstitialAd?.loadAd()
-                                            }
-                                        }
-
-                                        override fun onAdClosed(adInfo: LevelPlayAdInfo) {
-                                            runOnUiThread {
-                                                isInterstitialReady = false
-                                                isInterstitialLoading = true
-                                                isInterstitialShowing = false
-                                                interstitialAd?.loadAd()
-                                            }
-                                        }
-
-                                        override fun onAdClicked(adInfo: LevelPlayAdInfo) = Unit
-
-                                        override fun onAdInfoChanged(adInfo: LevelPlayAdInfo) = Unit
-                                    })
-                                }
-                                isInterstitialLoading = true
-                                interstitialAd?.loadAd()
-                            } catch (exception: RuntimeException) {
-                                Log.e(TAG, "Unable to initialize LevelPlay interstitial", exception)
-                            }
-
-                            try {
-                                bannerRetryRunnable?.let(uiHandler::removeCallbacks)
-                                bannerRetryRunnable = null
-                                bannerAdView?.destroy()
-                                val banner = LevelPlayBannerAdView(this@MainActivity, BANNER_AD_UNIT)
-                                bannerAdView = banner
-                                banner.setAdSize(LevelPlayAdSize.BANNER)
-                                banner.setBannerListener(object : LevelPlayBannerAdViewListener {
-                                    override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
-                                        runOnUiThread {
-                                            bannerRetryRunnable?.let(uiHandler::removeCallbacks)
-                                            bannerRetryRunnable = null
-                                            unityBannerContainer.visibility = View.VISIBLE
-                                        }
-                                    }
-
-                                    override fun onAdLoadFailed(error: LevelPlayAdError) {
-                                        Log.e(TAG, "LevelPlay banner failed to load: $error")
-                                        runOnUiThread {
-                                            if (bannerRetryRunnable == null && !isFinishing && !isDestroyed) {
-                                                bannerRetryRunnable = Runnable {
-                                                    bannerRetryRunnable = null
-                                                    bannerAdView?.loadAd()
-                                                }.also { uiHandler.postDelayed(it, 8_000L) }
-                                            }
-                                        }
-                                    }
-                                })
-                                unityBannerContainer.removeAllViews()
-                                unityBannerContainer.visibility = View.GONE
-                                unityBannerContainer.addView(
-                                    banner,
-                                    FrameLayout.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                    )
-                                )
-                                banner.loadAd()
-                            } catch (exception: Exception) {
-                                Log.e(TAG, "Unable to initialize LevelPlay banner", exception)
-                            }
-                        }
-                    }
-
-                    override fun onInitFailed(error: LevelPlayInitError) {
-                        Log.e(TAG, "LevelPlay initialization failed: $error")
-                    }
+    private fun initializeAdsterraBanner() {
+        val webView = WebView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            webViewClient = object : WebViewClient() {
+                @Suppress("DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    return url?.let { openAdLinkExternally(Uri.parse(it)) } ?: false
                 }
-            )
-        } catch (exception: RuntimeException) {
-            Log.e(TAG, "Unable to initialize LevelPlay", exception)
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest
+                ): Boolean = openAdLinkExternally(request.url)
+            }
+        }
+        adsterraBannerWebView = webView
+        unityBannerContainer.visibility = View.VISIBLE
+        unityBannerContainer.addView(
+            webView,
+            FrameLayout.LayoutParams(dp(320), dp(50), android.view.Gravity.CENTER)
+        )
+        webView.loadDataWithBaseURL(
+            "https://github.io/",
+            ADSTERRA_BANNER_HTML,
+            "text/html",
+            "UTF-8",
+            null
+        )
+        lastBannerReloadAt = SystemClock.elapsedRealtime()
+    }
+
+    private fun openAdLinkExternally(uri: Uri): Boolean {
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+            true
+        } catch (exception: ActivityNotFoundException) {
+            Log.w(TAG, "Unable to open ad link: $uri", exception)
+            true
+        } catch (exception: SecurityException) {
+            Log.w(TAG, "Unable to open ad link: $uri", exception)
+            true
         }
     }
+
+    private fun refreshAdsterraBanner() {
+        val webView = adsterraBannerWebView ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBannerReloadAt < BANNER_REFRESH_COOLDOWN_MILLIS) return
+        lastBannerReloadAt = now
+        webView.reload()
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
 
     private fun themedAdapter(items: List<String>): ArrayAdapter<String> {
         return object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items) {
@@ -435,149 +346,14 @@ class MainActivity : AppCompatActivity() {
                 getColor(if (index == tab) R.color.crimson else R.color.text_secondary)
             )
         }
-        if (tab == TAB_BOOST || tab == TAB_SENSI || tab == TAB_TOOLS) maybeShowInterstitial()
-    }
-
-    private fun maybeShowInterstitial() {
-        val now = System.currentTimeMillis()
-        val ad = interstitialAd
-        if (now - lastAdShownTime < INTERSTITIAL_COOLDOWN_MILLIS) return
-        if (ad?.isAdReady() == true) {
-            lastAdShownTime = now
-            getPreferences(MODE_PRIVATE).edit()
-                .putLong(KEY_LAST_UNITY_AD, lastAdShownTime)
-                .apply()
-            isInterstitialReady = false
-            isInterstitialShowing = true
-            try {
-                ad.showAd(this)
-            } catch (exception: RuntimeException) {
-                isInterstitialShowing = false
-                Log.e(TAG, "Unable to show LevelPlay interstitial", exception)
-                isInterstitialLoading = true
-                ad.loadAd()
-            }
-        } else {
-            ad?.loadAd()
+        if (tab == TAB_BOOST || tab == TAB_SENSI || tab == TAB_TOOLS) {
+            refreshAdsterraBanner()
         }
-    }
-
-    private fun initializeBannerAd() {
-        bannerRetryRunnable?.let(uiHandler::removeCallbacks)
-        bannerRetryRunnable = null
-        bannerAdView?.destroy()
-        val banner = LevelPlayBannerAdView(this, BANNER_AD_UNIT)
-        bannerAdView = banner
-        banner.setAdSize(LevelPlayAdSize.BANNER)
-        banner.setBannerListener(object : LevelPlayBannerAdViewListener {
-            override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
-                runOnUiThread {
-                    unityBannerContainer.visibility = View.VISIBLE
-                }
-            }
-
-            override fun onAdLoadFailed(error: LevelPlayAdError) {
-                Log.e(TAG, "LevelPlay banner failed to load: $error")
-                runOnUiThread {
-                    unityBannerContainer.visibility = View.GONE
-                    scheduleBannerRetry()
-                }
-            }
-        })
-        unityBannerContainer.removeAllViews()
-        unityBannerContainer.visibility = View.GONE
-        unityBannerContainer.addView(
-            banner,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
-        banner.loadAd()
-    }
-
-    private fun scheduleBannerRetry() {
-        if (isFinishing || isDestroyed || bannerRetryRunnable != null) return
-        bannerRetryRunnable = Runnable {
-            bannerRetryRunnable = null
-            bannerAdView?.loadAd()
-        }.also { uiHandler.postDelayed(it, AD_RETRY_MILLIS) }
-    }
-
-    private fun loadInterstitial() {
-        if (isInterstitialReady || isInterstitialLoading || isInterstitialShowing ||
-            isFinishing || isDestroyed
-        ) return
-        interstitialRetryRunnable?.let(uiHandler::removeCallbacks)
-        interstitialRetryRunnable = null
-        val ad = interstitialAd ?: return
-        isInterstitialLoading = true
-        ad.loadAd()
-    }
-
-    private fun scheduleInterstitialReload() {
-        if (isFinishing || isDestroyed || interstitialRetryRunnable != null) return
-        interstitialRetryRunnable = Runnable {
-            interstitialRetryRunnable = null
-            loadInterstitial()
-        }.also { uiHandler.postDelayed(it, AD_RETRY_MILLIS) }
-    }
-
-    private fun interstitialListener() = object : LevelPlayInterstitialAdListener {
-        override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
-            runOnUiThread {
-                isInterstitialReady = true
-                isInterstitialLoading = false
-            }
-        }
-
-        override fun onAdLoadFailed(error: LevelPlayAdError) {
-            runOnUiThread {
-                isInterstitialReady = false
-                isInterstitialLoading = false
-                Log.e(TAG, "LevelPlay interstitial failed to load: $error")
-                scheduleInterstitialReload()
-            }
-        }
-
-        override fun onAdDisplayed(adInfo: LevelPlayAdInfo) {
-            runOnUiThread {
-                lastAdShownTime = System.currentTimeMillis()
-                getPreferences(MODE_PRIVATE).edit()
-                    .putLong(KEY_LAST_UNITY_AD, lastAdShownTime)
-                    .apply()
-            }
-        }
-
-        override fun onAdDisplayFailed(
-            error: LevelPlayAdError,
-            adInfo: LevelPlayAdInfo
-        ) {
-            Log.e(TAG, "LevelPlay interstitial failed to display: $error")
-            runOnUiThread {
-                isInterstitialReady = false
-                isInterstitialLoading = false
-                isInterstitialShowing = false
-                scheduleInterstitialReload()
-            }
-        }
-
-        override fun onAdClosed(adInfo: LevelPlayAdInfo) {
-            runOnUiThread {
-                isInterstitialReady = false
-                isInterstitialLoading = false
-                isInterstitialShowing = false
-                loadInterstitial()
-            }
-        }
-
-        override fun onAdClicked(adInfo: LevelPlayAdInfo) = Unit
-
-        override fun onAdInfoChanged(adInfo: LevelPlayAdInfo) = Unit
     }
 
     private fun toggleMonitor() {
         if (preferences.getBoolean(PingService.KEY_RUNNING, false)) {
+            refreshAdsterraBanner()
             try {
                 startService(Intent(this, PingService::class.java).setAction(PingService.ACTION_STOP))
             } catch (exception: SecurityException) {
@@ -585,7 +361,6 @@ class MainActivity : AppCompatActivity() {
             } catch (exception: IllegalStateException) {
                 showServiceStartError(exception)
             }
-            maybeShowInterstitial()
             return
         }
 
@@ -866,12 +641,25 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_BOOST = 1
         private const val TAB_SENSI = 2
         private const val TAB_TOOLS = 3
-        private const val KEY_LAST_UNITY_AD = "last_unity_ad_shown_at"
-        private const val LEVELPLAY_APP_KEY = "2a1e63d85"
-        private const val INTERSTITIAL_AD_UNIT = "dmwv9owsps1fvzhv"
-        private const val BANNER_AD_UNIT = "gtd94chrudkigc4l"
-        private const val INTERSTITIAL_COOLDOWN_MILLIS = 15_000L
-        private const val AD_RETRY_MILLIS = 6_000L
+        private const val BANNER_REFRESH_COOLDOWN_MILLIS = 15_000L
+        private const val ADSTERRA_BANNER_HTML = """<!DOCTYPE html>
+<html>
+<head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>*{margin:0;padding:0;}body{background:#090709;display:flex;justify-content:center;align-items:center;height:50px;overflow:hidden;}</style>
+</head>
+<body>
+<script>
+atOptions = {
+    'key' : '5ae74db236bdb4632e544479cd2baa9e',
+    'format' : 'iframe',
+    'height' : 50,
+    'width' : 320,
+    'params' : {}
+};
+</script>
+<script data-cfasync="false" src="https://bauval.org/22/5ae74db236bdb4632e544479cd2baa9e"></script>
+</body>
+</html>"""
         private const val HIGH_PING_MILLIS = 180L
         private const val COLOR_TRANSITION_MILLIS = 260L
         private const val ALERT_FLASH_MILLIS = 450L
