@@ -1,11 +1,13 @@
 package lk.pulseping
 
 import android.Manifest
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -27,6 +29,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -57,6 +60,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var signalStrengthValue: TextView
     private var adsterraBannerWebView: WebView? = null
     private var lastBannerReloadAt = 0L
+    private var lastAdShownTime: Long? = null
+    private var adOverlayDialog: Dialog? = null
     private lateinit var tabContent: android.widget.FrameLayout
     private lateinit var suitePages: SuitePages
     private var selectedTab = TAB_PINGER
@@ -179,6 +184,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        adOverlayDialog?.dismiss()
+        adOverlayDialog = null
         if (::suitePages.isInitialized) suitePages.destroy()
         adsterraBannerWebView?.let { webView ->
             webView.stopLoading()
@@ -267,6 +274,115 @@ class MainActivity : AppCompatActivity() {
         webView.reload()
     }
 
+    private fun showAdsterraInterstitialOverlay() {
+        val now = SystemClock.elapsedRealtime()
+        if (adOverlayDialog?.isShowing == true ||
+            (lastAdShownTime?.let { now - it < INTERSTITIAL_COOLDOWN_MILLIS } == true)
+        ) {
+            return
+        }
+        lastAdShownTime = now
+
+        val dialog = Dialog(this)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xE6070709.toInt())
+        }
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(12), 0)
+            setBackgroundColor(Color.rgb(13, 13, 17))
+        }
+        val sponsoredLabel = TextView(this).apply {
+            text = "SPONSORED AD"
+            setTextColor(Color.rgb(220, 220, 226))
+            textSize = 12f
+            letterSpacing = 0.12f
+        }
+        val closeButton = TextView(this).apply {
+            text = "✕ CLOSE"
+            gravity = android.view.Gravity.CENTER
+            setTextColor(Color.rgb(255, 75, 100))
+            textSize = 12f
+            letterSpacing = 0.04f
+            setPadding(dp(13), 0, dp(13), 0)
+            background = GradientDrawable().apply {
+                setColor(Color.argb(38, 225, 20, 55))
+                setStroke(dp(1), Color.rgb(220, 35, 65))
+                cornerRadius = dp(8).toFloat()
+            }
+            elevation = dp(4).toFloat()
+            setShadowLayer(dp(8).toFloat(), 0f, 0f, Color.rgb(235, 25, 55))
+            setOnClickListener { dialog.dismiss() }
+        }
+        topBar.addView(
+            sponsoredLabel,
+            LinearLayout.LayoutParams(0, dp(56), 1f)
+        )
+        topBar.addView(
+            closeButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38))
+        )
+        content.addView(
+            topBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(56)
+            )
+        )
+
+        val webView = WebView(this).apply {
+            setBackgroundColor(Color.rgb(7, 7, 9))
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            webViewClient = object : WebViewClient() {
+                @Suppress("DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    return url?.let { openAdLinkExternally(Uri.parse(it)) } ?: false
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest
+                ): Boolean = openAdLinkExternally(request.url)
+            }
+        }
+        content.addView(
+            webView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+        dialog.setContentView(content)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(0xE6070709.toInt()))
+            setDimAmount(0f)
+        }
+        dialog.setOnDismissListener {
+            webView.stopLoading()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+            if (adOverlayDialog === dialog) adOverlayDialog = null
+        }
+        adOverlayDialog = dialog
+        dialog.show()
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        webView.loadDataWithBaseURL(
+            "https://pulseping.com/",
+            ADSTERRA_INTERSTITIAL_HTML,
+            "text/html",
+            "UTF-8",
+            null
+        )
+    }
+
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
@@ -348,12 +464,14 @@ class MainActivity : AppCompatActivity() {
         }
         if (tab == TAB_BOOST || tab == TAB_SENSI || tab == TAB_TOOLS) {
             refreshAdsterraBanner()
+            showAdsterraInterstitialOverlay()
         }
     }
 
     private fun toggleMonitor() {
         if (preferences.getBoolean(PingService.KEY_RUNNING, false)) {
             refreshAdsterraBanner()
+            showAdsterraInterstitialOverlay()
             try {
                 startService(Intent(this, PingService::class.java).setAction(PingService.ACTION_STOP))
             } catch (exception: SecurityException) {
@@ -642,6 +760,16 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_SENSI = 2
         private const val TAB_TOOLS = 3
         private const val BANNER_REFRESH_COOLDOWN_MILLIS = 15_000L
+        private const val INTERSTITIAL_COOLDOWN_MILLIS = 15_000L
+        private const val ADSTERRA_INTERSTITIAL_HTML = """<!DOCTYPE html>
+<html>
+<head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>*{margin:0;padding:0;}body{background:#070709;width:100vw;height:100vh;overflow:hidden;}</style>
+</head>
+<body>
+<script data-cfasync="false" src="https://bauval.org/14/ddb3472c7e883cefdd7aba1b690ab410"></script>
+</body>
+</html>"""
         private const val ADSTERRA_BANNER_HTML = """<!DOCTYPE html>
 <html>
 <head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
