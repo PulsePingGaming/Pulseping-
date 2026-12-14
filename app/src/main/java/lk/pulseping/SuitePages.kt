@@ -32,6 +32,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.CompoundButton
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -553,7 +554,24 @@ class SuitePages(
         brandSpinner = addSelector(
             profile,
             "DEVICE BRAND",
-            listOf("Infinix", "Samsung", "Xiaomi / Redmi", "Realme", "Vivo", "iPhone", "Huawei / Honor", "Other")
+            listOf(
+                "Auto-Detect (This Phone)",
+                "Infinix",
+                "Tecno",
+                "itel",
+                "Samsung",
+                "Xiaomi / Redmi / POCO",
+                "Realme",
+                "OPPO",
+                "Vivo",
+                "iQOO",
+                "OnePlus",
+                "Motorola",
+                "Huawei",
+                "Honor",
+                "Google Pixel",
+                "Asus ROG"
+            )
         )
         ramSpinner = addSelector(profile, "RAM", listOf("2GB", "3GB", "4GB", "6GB", "8GB", "12GB+"))
         refreshSpinner = addSelector(profile, "REFRESH RATE", listOf("60Hz", "90Hz", "120Hz", "144Hz"))
@@ -700,8 +718,11 @@ class SuitePages(
             else -> if (gameMax == 200) 170 else 255
         }
         val brandAdjustment = when (brandSpinner.selectedItemPosition) {
-            1, 5 -> -2
-            6 -> -1
+            1, 2, 3 -> -3
+            4, 5, 6 -> -2
+            7, 8, 9 -> -1
+            10, 11, 12, 13, 14 -> 1
+            15 -> 3
             else -> 0
         }
         val ramAdjustment = (ramSpinner.selectedItemPosition - 2).coerceIn(-2, 3)
@@ -916,32 +937,74 @@ class SuitePages(
 
         addSectionTitle(root, "ESPORTS NICKNAME GENERATOR")
         val namesCard = card(root)
-        val names = listOf(
-            "亗Shadow亗", "༄ᶦᶰᵈ᭄RAVEN", "Novaツ", "×͜×Viper", "么Phantom",
-            "亗Lanka々", "༄ᶦᶰᵈ᭄Blaze", "GhostツLK", "×͜×Clutch", "么VENOM",
-            "亗NightFury", "༄ᶦᶰᵈ᭄Ace", "Nova么X", "ツHeadshot", "×͜×Rogue",
-            "ⓋVOLT", "ⓋRUSH", "亗ⓋACE"
-        )
+        val nameInput = EditText(context).apply {
+            hint = "Enter your gamer name..."
+            setHintTextColor(color(R.color.text_secondary))
+            setTextColor(color(R.color.text_primary))
+            setSingleLine()
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = background(R.color.surface_alt, R.color.crimson, 10)
+        }
+        namesCard.addView(nameInput, matchWrap(dp(48)))
         val nameList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        fun renderNames() {
+        fun renderNames(name: String) {
             nameList.removeAllViews()
-            names.shuffled().take(15).forEach { nickname ->
-                nameList.addView(text(nickname, 14, R.color.text_primary, true).apply {
+            val cleanName = name.trim().ifBlank { "PulseGamer" }
+            val styles = listOf(
+                "꧁༒☬${cleanName}☬༒꧂",
+                "么 ${cleanName.uppercase()} ×͜×",
+                "⚡ ${cleanName} 亗",
+                "★彡[${cleanName}]彡★",
+                "▄︻デ${cleanName}══━一",
+                "❖ ズ${cleanName}ヅ ❖",
+                "☠︎︎ ${cleanName} ☠︎︎",
+                "乡${cleanName}乡",
+                "ツ ${cleanName} OP",
+                "♛ ${cleanName} ♛",
+                "父 ${cleanName} 父",
+                "『${cleanName}』⚡"
+            )
+            styles.forEach { nickname ->
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                }
+                row.addView(text(nickname, 13, R.color.text_primary, true).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(6), dp(8), dp(6), dp(8))
+                }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(button("COPY").apply {
+                    textSize = 11f
                     setOnClickListener {
                         clipboard(nickname)
-                        toast("Nickname copied")
+                        toast("Copied!")
                     }
-                }, matchWrap(dp(38)))
+                }, LinearLayout.LayoutParams(dp(74), dp(40)).apply {
+                    marginStart = dp(6)
+                })
+                nameList.addView(row, matchWrap(dp(44)))
             }
         }
-        renderNames()
         namesCard.addView(nameList, matchWrap())
-        val generate = button("GENERATE 15 NAMES")
+        val generate = button("GENERATE")
         namesCard.addView(generate, matchWrap(dp(46)))
-        generate.setOnClickListener { renderNames() }
-        namesCard.addView(text("Tap any nickname to copy it.", 12, R.color.text_secondary), matchWrap(dp(30)))
+        generate.setOnClickListener { renderNames(nameInput.text.toString()) }
+
+        val shareSquad = button("SHARE WITH SQUAD").apply {
+            setTextColor(color(R.color.text_primary))
+            setOnClickListener {
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(
+                        Intent.EXTRA_TEXT,
+                        "🔥 Stop 999+ Ping in Free Fire & PUBG! 0% Ban Risk (No-VPN) + 4G Lock + Auto Headshot Sensi. Download PulsePing LK free: https://pulsepinggaming.github.io/Pulsepinglk/"
+                    )
+                }
+                context.startActivity(Intent.createChooser(share, "SHARE WITH SQUAD"))
+            }
+        }
+        root.addView(shareSquad, matchWrap(dp(52)).apply { bottomMargin = dp(88) })
 
         addSectionTitle(root, "PRO SYMBOLS · TAP TO COPY")
         val symbolsCard = card(root)

@@ -74,13 +74,22 @@ object DeviceDetector {
     fun brandPosition(manufacturer: String): Int {
         val brand = manufacturer.lowercase()
         return when {
-            "infinix" in brand -> 0
-            "samsung" in brand -> 1
-            "xiaomi" in brand || "redmi" in brand || "poco" in brand -> 2
-            "realme" in brand -> 3
-            "vivo" in brand || "oppo" in brand -> 4
-            "huawei" in brand || "honor" in brand -> 6
-            else -> 7
+            "infinix" in brand -> 1
+            "tecno" in brand -> 2
+            "itel" in brand -> 3
+            "samsung" in brand -> 4
+            "xiaomi" in brand || "redmi" in brand || "poco" in brand -> 5
+            "realme" in brand -> 6
+            "oppo" in brand -> 7
+            "vivo" in brand -> 8
+            "iqoo" in brand -> 9
+            "oneplus" in brand -> 10
+            "motorola" in brand -> 11
+            "huawei" in brand -> 12
+            "honor" in brand -> 13
+            "google" in brand -> 14
+            "asus" in brand -> 15
+            else -> 0
         }
     }
 

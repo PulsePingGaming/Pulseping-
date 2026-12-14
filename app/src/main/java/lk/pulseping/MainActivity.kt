@@ -5,11 +5,19 @@ import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.PowerManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,6 +27,7 @@ import android.util.Log
 import android.util.Patterns
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -37,6 +46,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.switchmaterial.SwitchMaterial
 
 class MainActivity : AppCompatActivity() {
     private lateinit var preferences: SharedPreferences
@@ -58,6 +68,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var reactorInnerRing: SegmentedReactorRingView
     private lateinit var cyberBackground: CyberBackgroundView
     private lateinit var signalStrengthValue: TextView
+    private lateinit var activeNodeText: TextView
+    private lateinit var floatingPingSwitch: SwitchMaterial
     private var adsterraBannerWebView: WebView? = null
     private var lastBannerReloadAt = 0L
     private var lastAdShownTime: Long? = null
@@ -72,6 +84,26 @@ class MainActivity : AppCompatActivity() {
     private var alertAnimator: ObjectAnimator? = null
     private var pendingServiceIntent: Intent? = null
     private var screenInitialized = false
+    private var floatingReceiverRegistered = false
+    private val pingBroadcastReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                PingService.ACTION_ACTIVE_NODE -> {
+                    val name = intent.getStringExtra("node_name") ?: "Network node"
+                    val ms = intent.getLongExtra("node_ms", -1L)
+                    activeNodeText.text = "ACTIVE NODE: $name (${ms} ms)"
+                    activeNodeText.visibility = View.VISIBLE
+                }
+                PingService.ACTION_PING_UPDATE -> {
+                    val ms = intent.getLongExtra("ping_ms", -1L)
+                    if (ms > 0) pingValue.text = ms.toString()
+                }
+                FloatingPingService.ACTION_FLOATING_STOPPED -> {
+                    floatingPingSwitch.isChecked = false
+                }
+            }
+        }
+    }
     private val uiHandler = Handler(Looper.getMainLooper())
     private val refreshTask = object : Runnable {
         override fun run() {
@@ -126,6 +158,8 @@ class MainActivity : AppCompatActivity() {
             reactorInnerRing.setRingIndex(1)
             signalStrengthValue = findViewById(R.id.signalStrengthValue)
             unityBannerContainer = findViewById(R.id.unityBannerContainer)
+            activeNodeText = findViewById(R.id.activeNodeText)
+            floatingPingSwitch = findViewById(R.id.floatingPingSwitch)
             tabContent = findViewById(R.id.tabContent)
             cyberBackground = CyberBackgroundView(this)
             tabContent.addView(
@@ -137,6 +171,8 @@ class MainActivity : AppCompatActivity() {
                 )
             )
             configureSpinners()
+            configureFloatingPing()
+            registerPingBroadcasts()
             configureBottomNavigation()
             initializeAdsterraBanner()
             powerButton.setOnClickListener {
@@ -186,6 +222,10 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         adOverlayDialog?.dismiss()
         adOverlayDialog = null
+        if (floatingReceiverRegistered) {
+            try { unregisterReceiver(pingBroadcastReceiver) } catch (_: IllegalArgumentException) {}
+            floatingReceiverRegistered = false
+        }
         if (::suitePages.isInitialized) suitePages.destroy()
         adsterraBannerWebView?.let { webView ->
             webView.stopLoading()
@@ -194,6 +234,52 @@ class MainActivity : AppCompatActivity() {
         }
         adsterraBannerWebView = null
         super.onDestroy()
+    }
+
+    private fun configureFloatingPing() {
+        floatingPingSwitch.isChecked = preferences.getBoolean(KEY_FLOATING_RUNNING, false)
+        floatingPingSwitch.setOnCheckedChangeListener { _, enabled ->
+            if (enabled) {
+                if (!android.provider.Settings.canDrawOverlays(this)) {
+                    floatingPingSwitch.isChecked = false
+                    try {
+                        startActivity(Intent(
+                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        ))
+                        Toast.makeText(this, "Allow the floating ping overlay.", Toast.LENGTH_LONG).show()
+                    } catch (exception: ActivityNotFoundException) {
+                        Log.w(TAG, "Overlay settings unavailable", exception)
+                    }
+                    return@setOnCheckedChangeListener
+                }
+                preferences.edit().putBoolean(KEY_FLOATING_RUNNING, true).apply()
+                try {
+                    startForegroundService(Intent(this, FloatingPingService::class.java))
+                } catch (exception: RuntimeException) {
+                    floatingPingSwitch.isChecked = false
+                    Log.e(TAG, "Unable to start floating overlay", exception)
+                }
+            } else {
+                preferences.edit().putBoolean(KEY_FLOATING_RUNNING, false).apply()
+                startService(Intent(this, FloatingPingService::class.java).setAction(FloatingPingService.ACTION_STOP_FLOATING))
+            }
+        }
+    }
+
+    private fun registerPingBroadcasts() {
+        val filter = IntentFilter().apply {
+            addAction(PingService.ACTION_ACTIVE_NODE)
+            addAction(PingService.ACTION_PING_UPDATE)
+            addAction(FloatingPingService.ACTION_FLOATING_STOPPED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(pingBroadcastReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(pingBroadcastReceiver, filter)
+        }
+        floatingReceiverRegistered = true
     }
 
     private fun configureSpinners() {
@@ -224,7 +310,10 @@ class MainActivity : AppCompatActivity() {
             isHorizontalScrollBarEnabled = false
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 @Suppress("DEPRECATION")
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
@@ -244,7 +333,7 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(dp(320), dp(50), android.view.Gravity.CENTER)
         )
         webView.loadDataWithBaseURL(
-            "https://github.io/",
+            "https://pulsepinggaming.github.io/Pulsepinglk/",
             ADSTERRA_BANNER_HTML,
             "text/html",
             "UTF-8",
@@ -336,7 +425,10 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.rgb(7, 7, 9))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 @Suppress("DEPRECATION")
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
@@ -375,7 +467,7 @@ class MainActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT
         )
         webView.loadDataWithBaseURL(
-            "https://pulseping.com/",
+            "https://pulsepinggaming.github.io/Pulsepinglk/",
             ADSTERRA_INTERSTITIAL_HTML,
             "text/html",
             "UTF-8",
@@ -484,6 +576,8 @@ class MainActivity : AppCompatActivity() {
 
         val (targetName, host) = selectedTarget() ?: return
 
+        requestBatteryOptimizationExemption()
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -501,6 +595,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         startMonitorService(createServiceIntent(targetName, host))
+    }
+
+    private fun requestBatteryOptimizationExemption() {
+        try {
+            val powerManager = getSystemService(PowerManager::class.java)
+            if (powerManager != null && !powerManager.isIgnoringBatteryOptimizations(packageName)) {
+                startActivity(Intent(
+                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                ))
+            }
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Battery optimization request unavailable", exception)
+        }
     }
 
     private fun startMonitorService(serviceIntent: Intent) {
@@ -598,6 +706,16 @@ class MainActivity : AppCompatActivity() {
         updateSignalStrength()
         val running = preferences.getBoolean(PingService.KEY_RUNNING, false)
         val paused = preferences.getBoolean(PingService.KEY_PAUSED, false)
+        if (running) {
+            val activeNode = preferences.getString(PingService.KEY_TARGET_NAME, null)
+            val activeMs = preferences.getLong(PingService.KEY_LAST_PING_MS, -1L)
+            if (!activeNode.isNullOrBlank()) {
+                activeNodeText.text = "ACTIVE NODE: $activeNode (${if (activeMs > 0) "$activeMs ms" else "-- ms"})"
+                activeNodeText.visibility = View.VISIBLE
+            }
+        } else {
+            activeNodeText.visibility = View.GONE
+        }
         val ping = preferences.getString(PingService.KEY_PING, null)
         val jitter = preferences.getString(PingService.KEY_JITTER, null)
         val loss = preferences.getFloat(PingService.KEY_LOSS, 0f)
@@ -753,6 +871,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "PulsePing"
+        private const val KEY_FLOATING_RUNNING = "floatingPingRunning"
         private const val REQUEST_NOTIFICATIONS = 1001
         private const val TARGET_CUSTOM = 5
         private const val TAB_PINGER = 0
