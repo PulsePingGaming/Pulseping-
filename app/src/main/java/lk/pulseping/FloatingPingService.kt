@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -52,21 +53,33 @@ class FloatingPingService : Service() {
     }
 
     private fun createNotification() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(
-                NotificationChannel("pulseping_overlay", "Floating ping", NotificationManager.IMPORTANCE_LOW)
-            )
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = getSystemService(NotificationManager::class.java)
+                manager.createNotificationChannel(
+                    NotificationChannel("pulseping_overlay", "Floating ping", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val notification = Notification.Builder(this, "pulseping_overlay")
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("PulsePing Floating Overlay")
+                .setContentIntent(intent)
+                .setOngoing(true)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    2618,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(2618, notification)
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("PulsePingFloating", "Unable to start foreground overlay", e)
         }
-        val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val notification = Notification.Builder(this, "pulseping_overlay")
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("PulsePing Floating Overlay")
-            .setContentIntent(intent)
-            .setOngoing(true)
-            .build()
-        startForeground(2618, notification)
     }
 
     private fun createPill() {

@@ -27,6 +27,9 @@ import android.util.Log
 import android.util.Patterns
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ScrollView
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -45,6 +48,7 @@ import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.content.ContextCompat
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.switchmaterial.SwitchMaterial
 
@@ -59,6 +63,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var probesSentValue: TextView
     private lateinit var probesFailedValue: TextView
     private lateinit var logText: TextView
+    private lateinit var terminalScroll: ScrollView
+    private lateinit var terminalStatus: TextView
+    private lateinit var terminalClear: TextView
     private lateinit var alertBanner: TextView
     private lateinit var pingGraph: PingGraphView
     private lateinit var targetSpinner: Spinner
@@ -115,14 +122,19 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            @Suppress("DEPRECATION")
-            val maximumRefreshRate = windowManager.defaultDisplay.supportedModes
-                .maxOfOrNull { it.refreshRate }
-                ?: 60f
-            window.attributes = window.attributes.apply {
-                preferredRefreshRate = minOf(120f, maximumRefreshRate)
-            }
+            try { WindowCompat.setDecorFitsSystemWindows(window, false) } catch (_: Throwable) {}
+            try {
+                val refreshRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val display = windowManager.defaultDisplay
+                    display?.refreshRate ?: 60f
+                } else {
+                    @Suppress("DEPRECATION")
+                    windowManager.defaultDisplay.refreshRate
+                }
+                window.attributes = window.attributes.apply {
+                    preferredRefreshRate = minOf(120f, refreshRate)
+                }
+            } catch (_: Throwable) {}
             setContentView(R.layout.activity_main)
 
             val rootContainer = findViewById<View>(R.id.rootContainer)
@@ -147,6 +159,14 @@ class MainActivity : AppCompatActivity() {
             probesSentValue = findViewById(R.id.probesSentValue)
             probesFailedValue = findViewById(R.id.probesFailedValue)
             logText = findViewById(R.id.logText)
+            terminalScroll = findViewById(R.id.terminalScroll)
+            terminalStatus = findViewById(R.id.terminalStatus)
+            terminalClear = findViewById(R.id.terminalClear)
+            terminalClear.setOnClickListener {
+                preferences.edit().putString(PingService.KEY_LOG_LINES, "").apply()
+                logText.text = "Terminal cleared... ▋"
+                terminalScroll.post { terminalScroll.fullScroll(View.FOCUS_DOWN) }
+            }
             alertBanner = findViewById(R.id.alertBanner)
             pingGraph = findViewById(R.id.pingGraph)
             targetSpinner = findViewById(R.id.targetSpinner)
@@ -175,6 +195,13 @@ class MainActivity : AppCompatActivity() {
             registerPingBroadcasts()
             configureBottomNavigation()
             initializeAdsterraBanner()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+                    }
+                } catch (_: Throwable) {}
+            }
             powerButton.setOnClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 it.animate().scaleX(0.94f).scaleY(0.94f).setDuration(65L).withEndAction {
@@ -273,13 +300,17 @@ class MainActivity : AppCompatActivity() {
             addAction(PingService.ACTION_PING_UPDATE)
             addAction(FloatingPingService.ACTION_FLOATING_STOPPED)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(pingBroadcastReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(pingBroadcastReceiver, filter)
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                pingBroadcastReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            floatingReceiverRegistered = true
+        } catch (_: Throwable) {
+            floatingReceiverRegistered = false
         }
-        floatingReceiverRegistered = true
     }
 
     private fun configureSpinners() {
@@ -312,8 +343,11 @@ class MainActivity : AppCompatActivity() {
             settings.domStorageEnabled = true
             settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            CookieManager.getInstance().setAcceptCookie(true)
-            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            try {
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(this, true)
+            } catch (_: Throwable) {}
             webViewClient = object : WebViewClient() {
                 @Suppress("DEPRECATION")
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
@@ -427,8 +461,11 @@ class MainActivity : AppCompatActivity() {
             settings.domStorageEnabled = true
             settings.userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            CookieManager.getInstance().setAcceptCookie(true)
-            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            try {
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(this, true)
+            } catch (_: Throwable) {}
             webViewClient = object : WebViewClient() {
                 @Suppress("DEPRECATION")
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
@@ -748,7 +785,7 @@ class MainActivity : AppCompatActivity() {
         lossValue.text = "${"%.1f".format(java.util.Locale.US, loss)}%"
         probesSentValue.text = preferences.getInt(PingService.KEY_PROBES_SENT, 0).toString()
         probesFailedValue.text = preferences.getInt(PingService.KEY_PROBES_FAILED, 0).toString()
-        logText.text = log?.takeIf { it.isNotBlank() } ?: "Waiting for monitor to start..."
+        updateTerminalLog(running && !paused)
         val pingIsLow = running && !paused && ping?.toLongOrNull()?.let { it <= HIGH_PING_MILLIS } == true
         powerButton.setPulseState(running, pingIsLow)
         pingGraph.setSamples(samples)
@@ -759,6 +796,57 @@ class MainActivity : AppCompatActivity() {
         reactorOuterRing.setActive(running && !paused)
         reactorInnerRing.setActive(running && !paused)
         pingGraph.setActive(running && !paused)
+    }
+
+    private fun updateTerminalLog(streaming: Boolean) {
+        if (!::logText.isInitialized || !::terminalStatus.isInitialized) return
+        terminalStatus.text = if (streaming) "● STREAMING" else "● READY"
+        terminalStatus.setTextColor(Color.parseColor("#00E676"))
+        val lines = preferences.getString(PingService.KEY_LOG_LINES, "")
+            .orEmpty()
+            .split('\n')
+            .filter { it.isNotBlank() }
+            .takeLast(25)
+        val builder = SpannableStringBuilder()
+        lines.forEachIndexed { index, line ->
+            if (index > 0) builder.append('\n')
+            val lineStart = builder.length
+            val timestampStart = line.indexOf('[')
+            val timestampEnd = line.indexOf(']')
+            if (timestampStart >= 0 && timestampEnd > timestampStart) {
+                builder.append(line, timestampStart, timestampEnd + 1)
+                val timestampLength = timestampEnd + 1
+                builder.setSpan(
+                    ForegroundColorSpan(Color.parseColor("#7A7580")),
+                    lineStart,
+                    lineStart + timestampLength,
+                    SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                builder.append(line.substring(timestampLength))
+            } else {
+                builder.append(line)
+            }
+            val emerald = line.contains("LOCKED:")
+            val rerouting = line.contains("REROUTING:")
+            val radio = line.contains("RADIO:")
+            val color = when {
+                emerald -> Color.parseColor("#00E676")
+                rerouting -> Color.parseColor("#FFAB40")
+                radio -> if (line.contains("RRC_CONNECTED")) Color.parseColor("#00E5FF")
+                else Color.parseColor("#FFD600")
+                else -> Color.parseColor("#00E676")
+            }
+            builder.setSpan(
+                ForegroundColorSpan(color),
+                lineStart,
+                builder.length,
+                SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        if (builder.isNotEmpty()) builder.append(" ▋")
+        else builder.append(if (streaming) "[--:--:--] Kernel stream active... ▋" else "[--:--:--] Waiting for monitor to start...")
+        logText.text = builder
+        terminalScroll.post { terminalScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun updateSignalStrength() {

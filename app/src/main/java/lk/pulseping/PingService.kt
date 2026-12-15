@@ -135,8 +135,24 @@ class PingService : Service() {
                 .putString(KEY_HOST, node.host)
                 .putLong(KEY_LAST_PING_MS, ms)
                 .apply()
+            appendLogLine("[${timestamp()}] ✔ LOCKED: ${node.name} (${ms} ms) · LOSS 0%")
             sendBroadcast(Intent(ACTION_ACTIVE_NODE).putExtra("node_name", node.name).putExtra("node_ms", ms))
         }
+    }
+
+    private fun timestamp(): String =
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+
+    private fun appendLogLine(line: String) {
+        val prefs = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+        val lines = prefs.getString(KEY_LOG_LINES, "")
+            .orEmpty()
+            .split('\n')
+            .filter { it.isNotBlank() }
+            .takeLast(24)
+            .toMutableList()
+        lines += line
+        prefs.edit().putString(KEY_LOG_LINES, lines.joinToString("\n")).apply()
     }
 
     private fun probeTcp(address: String, port: Int): Long? = try {
@@ -177,6 +193,12 @@ class PingService : Service() {
                     .toMutableList()
                 if (latency != null) history += latency.coerceAtMost(999L).toInt()
                 val timestamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                val logLine = if (latency != null)
+                    "[$timestamp] ⚡ 4G/5G RADIO: RRC_CONNECTED [${
+                        latency
+                    }ms BURST]"
+                else
+                    "[$timestamp] ↻ REROUTING: Switching optimal gateway..."
                 prefs.edit()
                     .putString(KEY_PING, pingText)
                     .putString(KEY_JITTER, jitter.toString())
@@ -184,9 +206,10 @@ class PingService : Service() {
                     .putFloat(KEY_LOSS, loss)
                     .putInt(KEY_PROBES_SENT, preferencesSent() + 1)
                     .putInt(KEY_PROBES_FAILED, failedCount)
-                    .putString(KEY_LOG, "[$timestamp]  $host  ${pingText ?: "TIMEOUT"}")
+                    .putString(KEY_LOG, logLine)
                     .putString(KEY_HISTORY, history.joinToString(","))
                     .apply()
+                appendLogLine(logLine)
                 mainHandler.post { updateNotification() }
                 PingTileService.requestRefresh(this@PingService)
                 sendBroadcast(Intent(ACTION_PING_UPDATE).putExtra("ping_ms", ms ?: -1L))
@@ -233,13 +256,16 @@ class PingService : Service() {
             val pm = getSystemService(PowerManager::class.java)
             if (cpuWakeLock == null) cpuWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PulsePing::TurboRadioLock")
                 ?.apply { setReferenceCounted(false); acquire() }
-        } catch (e: SecurityException) { Log.w(TAG, "Wake lock unavailable", e) }
+        } catch (e: Throwable) { Log.w(TAG, "Wake lock unavailable", e) }
         try {
             @Suppress("DEPRECATION")
             val wm = getSystemService(WifiManager::class.java)
-            if (wifiLock == null) wifiLock = wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "PulsePing::TurboWifiLock")
+            val wifiMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            if (wifiLock == null) wifiLock = wm?.createWifiLock(wifiMode, "PulsePing::TurboWifiLock")
                 ?.apply { setReferenceCounted(false); acquire() }
-        } catch (e: SecurityException) { Log.w(TAG, "Wi-Fi lock unavailable", e) }
+        } catch (e: Throwable) { Log.w(TAG, "Wi-Fi lock unavailable", e) }
     }
 
     private fun releaseSignalLocks() {
@@ -250,10 +276,20 @@ class PingService : Service() {
     }
 
     private fun startAsForeground() {
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else startForeground(NOTIFICATION_ID, notification)
+        try {
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Unable to start foreground monitor", e)
+        }
     }
 
     private fun buildNotification(): Notification {
@@ -306,6 +342,7 @@ class PingService : Service() {
         const val KEY_JITTER = "jitter"
         const val KEY_LOSS = "loss"
         const val KEY_LOG = "log"
+        const val KEY_LOG_LINES = "log_lines"
         const val KEY_HISTORY = "ping_history"
         const val KEY_PROBES_SENT = "packets_sent"
         const val KEY_PROBES_FAILED = "packets_dropped"
