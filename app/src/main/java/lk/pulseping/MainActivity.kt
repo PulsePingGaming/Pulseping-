@@ -389,6 +389,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openSensiSmartLink() {
+        try {
+            startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse(SENSI_SMARTLINK_URL)
+                )
+            )
+        } catch (exception: ActivityNotFoundException) {
+            Log.w(TAG, "Unable to open the SENSI unlock link", exception)
+            Toast.makeText(this, "No app can open the SENSI unlock link.", Toast.LENGTH_LONG).show()
+        } catch (exception: SecurityException) {
+            Log.w(TAG, "Unable to open the SENSI unlock link", exception)
+            Toast.makeText(this, "The SENSI unlock link could not be opened.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun refreshAdsterraBanner() {
         val webView = adsterraBannerWebView ?: return
         val now = SystemClock.elapsedRealtime()
@@ -538,8 +555,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun configureBottomNavigation() {
-        suitePages = SuitePages(this, window) { openNetworkLockSettings() }
-        tabContent.addView(suitePages.sensiPage)
+        suitePages = SuitePages(
+            this,
+            window,
+            { openNetworkLockSettings() },
+            findViewById(R.id.sensiScroll)
+        ) { openSensiSmartLink() }
+        if (suitePages.sensiPage.parent == null) {
+            tabContent.addView(suitePages.sensiPage)
+        }
         tabContent.addView(suitePages.toolsPage)
         tabContent.addView(suitePages.boostPage)
         listOf(
@@ -968,6 +992,8 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_TOOLS = 3
         private const val BANNER_REFRESH_COOLDOWN_MILLIS = 15_000L
         private const val INTERSTITIAL_COOLDOWN_MILLIS = 15_000L
+        private const val SENSI_SMARTLINK_URL =
+            "https://asiafilm.org/4/d5d3833dbe50ffbc4f7d0491e37b1efe"
         private const val ADSTERRA_INTERSTITIAL_HTML = """<!DOCTYPE html>
 <html>
 <head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">

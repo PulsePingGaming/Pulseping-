@@ -52,10 +52,12 @@ import kotlin.math.roundToInt
 class SuitePages(
     private val context: Context,
     private val window: Window,
-    private val openNetworkLockSettings: () -> Unit
+    private val openNetworkLockSettings: () -> Unit,
+    sensiPage: ScrollView,
+    private val openSensiSmartLink: () -> Unit
 ) {
     val boostPage: ScrollView = page()
-    val sensiPage: ScrollView = page()
+    val sensiPage: ScrollView = sensiPage
     val toolsPage: ScrollView = page()
     private val resultValues = linkedMapOf<String, Int>()
     private val metricAnimators = mutableMapOf<String, ValueAnimator>()
@@ -69,6 +71,9 @@ class SuitePages(
     private lateinit var detectedBadge: TextView
     private lateinit var resetDeviceButton: Button
     private lateinit var tierPreview: TextView
+    private lateinit var sensiUnlockedContainer: LinearLayout
+    private lateinit var sensiUnlockButton: Button
+    private var sensiUnlocked = false
     private lateinit var diagnosticsNetwork: TextView
     private lateinit var diagnosticsModel: TextView
     private lateinit var diagnosticsOs: TextView
@@ -508,7 +513,64 @@ class SuitePages(
 
     private fun buildSensiPage() {
         val root = content(sensiPage)
-        addHeader(root, "SENSI LAB", "BUILD A DEVICE-MATCHED STARTING PROFILE.")
+        addHeader(root, "SENSI LAB", "DEVICE-MATCHED SENSITIVITY & DPI VAULT.")
+        val deviceCard = card(root)
+        deviceCard.addView(
+            text("AUTO-DETECTED DEVICE PROFILE", 11, R.color.crimson, true),
+            matchWrap(dp(28))
+        )
+        val ramLabel = detectedDevice.ramAmount
+            .removeSuffix("GB")
+            .removeSuffix(".0")
+        deviceCard.addView(
+            text(
+                "📱 ${detectedDevice.displayName} · $ramLabel GB RAM · ${detectedDevice.refreshRate}",
+                13,
+                R.color.text_primary,
+                true
+            ).apply {
+                setPadding(0, dp(5), 0, dp(12))
+            },
+            matchWrap()
+        )
+        sensiUnlockButton = button("⚡ UNLOCK FULL SENSI (LOW / NORMAL / HIGH) & PRO DPI VAULT").apply {
+            textSize = 12f
+            maxLines = 3
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(0xFF8F001F.toInt(), 0xFFD49A24.toInt())
+            ).apply {
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(2), 0xFFFFD56A.toInt())
+            }
+            elevation = dp(8).toFloat()
+            setOnClickListener {
+                if (sensiUnlocked) return@setOnClickListener
+                openSensiSmartLink()
+                sensiUnlocked = true
+                isEnabled = false
+                text = "✓ SENSI VAULT UNLOCKED"
+                sensiUnlockedContainer.visibility = View.VISIBLE
+                sensiUnlockedContainer.alpha = 0f
+                sensiUnlockedContainer.translationY = dp(12).toFloat()
+                sensiUnlockedContainer.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(320L)
+                    .start()
+            }
+        }
+        deviceCard.addView(sensiUnlockButton, matchWrap(dp(64)))
+
+        sensiUnlockedContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        root.addView(sensiUnlockedContainer, matchWrap())
+        val unlockedRoot = sensiUnlockedContainer
+
         detectedBadge = text(
             "📱 DETECTED: ${detectedDevice.displayName} · ${detectedDevice.ramAmount} · ${detectedDevice.refreshRate}",
             11,
@@ -518,7 +580,7 @@ class SuitePages(
             setPadding(dp(12), dp(12), dp(12), dp(12))
             background = background(R.color.surface, R.color.neon_green, 12)
         }
-        root.addView(detectedBadge, matchWrap(dp(46)))
+        unlockedRoot.addView(detectedBadge, matchWrap(dp(46)))
         resetDeviceButton = button("RESET TO MY PHONE").apply {
             visibility = View.GONE
             setOnClickListener {
@@ -526,8 +588,10 @@ class SuitePages(
                 toast("Sensitivity profile reset to this phone")
             }
         }
-        root.addView(resetDeviceButton, matchWrap(dp(48)))
-        val profile = card(root)
+        unlockedRoot.addView(resetDeviceButton, matchWrap(dp(48)))
+
+        addSectionTitle(unlockedRoot, "SECTION A — COMPLETE SENSITIVITY MODES")
+        val profile = card(unlockedRoot)
         profile.addView(text("GAME MODE", 10, R.color.text_secondary, true), matchWrap(dp(22)))
         val modeBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -598,8 +662,7 @@ class SuitePages(
             }
         selectDetectedDevice()
 
-        addSectionTitle(root, "SENSITIVITY INTENSITY")
-        val tierCard = card(root)
+        val tierCard = card(unlockedRoot)
         tierCard.addView(text("Choose how fast or controlled your profile feels.", 12, R.color.text_secondary), matchWrap(dp(28)))
         val tierBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -633,22 +696,62 @@ class SuitePages(
         }
         tierCard.addView(tierPreview, matchWrap())
 
-        addSectionTitle(root, "STARTING SENSITIVITY PROFILE")
-        val resultsCard = card(root)
+        addSectionTitle(unlockedRoot, "MODE VALUES — GENERAL THROUGH FIRE BUTTON")
+        val resultsCard = card(unlockedRoot)
         listOf("General", "Red Dot", "2x Scope", "4x Scope", "Sniper Scope", "Free Look").forEach { label ->
             addSensitivityRow(resultsCard, label)
         }
-        val dpiValue = text("Safe recommended DPI: 0", 13, R.color.text_primary, true).apply { tag = "DPI" }
-        resultsCard.addView(dpiValue, matchWrap(dp(34)))
-        val fireSize = text("Optimal fire button size: 0%", 13, R.color.text_primary, true).apply { tag = "FIRE" }
+        val fireSize = text("Fire Button Size: 0%", 13, R.color.text_primary, true).apply { tag = "FIRE" }
         resultsCard.addView(fireSize, matchWrap(dp(30)))
-        val copyButton = button("COPY PROFILE")
-        resultsCard.addView(copyButton, matchWrap(dp(48)))
+
+        addSectionTitle(unlockedRoot, "SECTION B — EXACT DEVELOPER DPI")
+        val dpiCard = card(unlockedRoot)
+        val dpiValue = text("Safe tournament Smallest Width: 0 dp", 14, R.color.text_primary, true)
+            .apply { tag = "DPI" }
+        dpiCard.addView(dpiValue, matchWrap(dp(36)))
+        dpiCard.addView(
+            text(
+                "Settings → About Phone → tap Build Number 7 times → Developer Options → Smallest Width. Record your current value before changing it.",
+                12,
+                R.color.text_secondary
+            ).apply { setLineSpacing(dp(3).toFloat(), 1f) },
+            matchWrap()
+        )
+
+        addSectionTitle(unlockedRoot, "SECTION C — TOUCH & POINTER OPTIMIZATION")
+        val touchCard = card(unlockedRoot)
+        listOf(
+            "Pointer Speed: Max (100%)",
+            "Touch & Hold Delay: Short",
+            "Window & Transition Animation Scale: 0.5x",
+            "Game Booster Touch Sampling: Ultra, when supported"
+        ).forEach { addGuideLine(touchCard, it) }
+
+        addSectionTitle(unlockedRoot, "SECTION D — WEAPON-SPECIFIC DRAG TECHNIQUES")
+        val weaponCard = card(unlockedRoot)
+        listOf(
+            "M1887 / M1014 · J-Drag Technique · Place white aim slightly below chest/feet, then swipe down-then-up in a sharp J curve. Fire Button: 48%.",
+            "Desert Eagle / Woodpecker · Straight Fast Drag · Lock the white crosshair at neck height and make a crisp vertical flick. Fire Button: 44%.",
+            "MP40 / UMP · Smooth Curved Drag · Use a controlled medium drag following the enemy head direction. Fire Button: 50%."
+        ).forEach { addGuideLine(weaponCard, it) }
+
+        addSectionTitle(unlockedRoot, "SECTION E — PRO HEADSHOT MECHANICS")
+        val mechanicsCard = card(unlockedRoot)
+        listOf(
+            "White-to-Red Aim Lock: track the crosshair transition before firing.",
+            "Pre-Aim at Chest/Neck Height: keep the reticle near the target's upper body.",
+            "Quick Weapon Switch Timing: switch after the first shot when the weapon's recovery allows.",
+            "Zero-Jitter 4G Ping Sync: use PulsePing LK to monitor ping and jitter; wait for a stable connection. Network tools cannot guarantee zero jitter."
+        ).forEach { addGuideLine(mechanicsCard, it) }
+
+        val copyButton = button("1-TAP COPY ALL CONFIG")
+        unlockedRoot.addView(copyButton, matchWrap(dp(52)))
         copyButton.setOnClickListener {
             clipboard(profileSummary())
-            toast("Sensitivity profile copied")
+            toast("All SENSI configuration copied")
         }
-        val saveCard = card(root)
+
+        val saveCard = card(unlockedRoot)
         addSectionTitle(saveCard, "SAVED PROFILES")
         (1..3).forEach { slot ->
             val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
@@ -687,7 +790,7 @@ class SuitePages(
             animateProgress(bar, value)
             valueText?.text = value.toString()
         }
-        val dpi = recommendedDpi(selectedTier)
+        val dpi = recommendedDpi()
         val fire = (when (selectedTier) {
             TIER_HIGH -> 48
             TIER_LOW -> 55
@@ -695,10 +798,10 @@ class SuitePages(
         } + if (playstyleSpinner.selectedItemPosition == 1) -2 else 0)
             .coerceIn(35, 60)
         animateMetric(root.findViewWithTag<TextView>("DPI"), "dpi", lastDpi, dpi) {
-            "Safe recommended DPI: $it"
+            "Safe tournament Smallest Width: $it dp"
         }
         animateMetric(root.findViewWithTag<TextView>("FIRE"), "fire", lastFireSize, fire) {
-            "Optimal fire button size: $it%"
+            "Fire Button Size: $it%"
         }
         lastDpi = dpi
         lastFireSize = fire
@@ -737,15 +840,30 @@ class SuitePages(
             .coerceIn(range.first, range.last)
     }
 
-    private fun recommendedDpi(tier: String): Int {
-        val tierAdjustment = when (tier) {
-            TIER_HIGH -> 24
-            TIER_LOW -> -24
+    private fun recommendedDpi(): Int {
+        val ramGigabytes = ramSpinner.selectedItem?.toString()
+            ?.substringBefore("GB")
+            ?.trim()
+            ?.removeSuffix("+")
+            ?.toIntOrNull()
+            ?: 4
+        val ramBasedDpi = when {
+            ramGigabytes <= 4 -> 510
+            ramGigabytes <= 6 -> 545
+            else -> 585
+        }
+        @Suppress("DEPRECATION")
+        val displayWidth = context.getSystemService(WindowManager::class.java)
+            ?.defaultDisplay
+            ?.mode
+            ?.physicalWidth
+            ?: context.resources.displayMetrics.widthPixels
+        val resolutionAdjustment = when {
+            displayWidth >= 1440 -> 10
+            displayWidth in 1..720 -> -10
             else -> 0
         }
-        return (detectedDevice.densityDpi + tierAdjustment +
-            refreshSpinner.selectedItemPosition * 6 + (ramSpinner.selectedItemPosition - 2) * 4)
-            .coerceIn(320, 720)
+        return ramBasedDpi + resolutionAdjustment
     }
 
     private fun updateTierPreview(multipliers: Map<String, Float>) {
@@ -759,7 +877,12 @@ class SuitePages(
         tierPreview.text = tierLabels.joinToString("\n") { (tier, label) ->
             val base = sensitivityBase(tier)
             val values = multipliers.values.map { (base * it).roundToInt().coerceIn(0, gameMax) }
-            "$label · G ${values[0]} · R ${values[1]} · 2x ${values[2]} · 4x ${values[3]} · S ${values[4]} · F ${values[5]} · DPI ${recommendedDpi(tier)}"
+            val fire = (when (tier) {
+                TIER_HIGH -> 48
+                TIER_LOW -> 55
+                else -> 52
+            } + if (playstyleSpinner.selectedItemPosition == 1) -2 else 0).coerceIn(35, 60)
+            "$label · G ${values[0]} · R ${values[1]} · 2x ${values[2]} · 4x ${values[3]} · S ${values[4]} · F ${values[5]} · FIRE $fire% · DPI ${recommendedDpi()} dp"
         }
     }
 
@@ -828,12 +951,40 @@ class SuitePages(
     }
 
     private fun profileSummary(): String = buildString {
-        appendLine("PulsePing ${gameModeButtons[selectedGameMode].text} · $selectedTier")
+        appendLine("PulsePing LK — ALL SENSI MODES")
+        appendLine("Game: ${gameModeButtons[selectedGameMode].text}")
         appendLine("Device: ${brandSpinner.selectedItem} · ${ramSpinner.selectedItem} · ${refreshSpinner.selectedItem}")
         appendLine("Playstyle: ${playstyleSpinner.selectedItem}")
-        resultValues.forEach { (name, value) -> appendLine("$name: $value") }
-        appendLine(content(sensiPage).findViewWithTag<TextView>("DPI")?.text ?: "")
-        append(content(sensiPage).findViewWithTag<TextView>("FIRE")?.text ?: "")
+        val multipliers = listOf(1f, 0.94f, 0.82f, 0.68f, 0.46f, 0.72f)
+        listOf(TIER_LOW to "LOW", TIER_NORMAL to "NORMAL", TIER_HIGH to "HIGH").forEach { (tier, label) ->
+            val max = if (selectedGameMode == PUBG_MODE) 300 else 200
+            val base = sensitivityBase(tier)
+            val values = multipliers.map { (base * it).roundToInt().coerceIn(0, max) }
+            val fire = (when (tier) {
+                TIER_HIGH -> 48
+                TIER_LOW -> 55
+                else -> 52
+            } + if (playstyleSpinner.selectedItemPosition == 1) -2 else 0).coerceIn(35, 60)
+            appendLine("$label — General ${values[0]}, Red Dot ${values[1]}, 2x ${values[2]}, 4x ${values[3]}, Sniper ${values[4]}, Free Look ${values[5]}, Fire Button $fire%, DPI ${recommendedDpi()} dp")
+        }
+        appendLine("DPI steps: Settings > About Phone > tap Build Number 7 times > Developer Options > Smallest Width")
+        appendLine("Touch: Pointer Speed Max, Touch & Hold Short, animations 0.5x, Game Booster Touch Sampling Ultra")
+        appendLine("M1887/M1014 — J-Drag: place white aim slightly below chest/feet, then swipe down-then-up in a sharp J curve. Fire Button 48%.")
+        appendLine("Desert Eagle/Woodpecker — Straight Fast Drag: lock the white crosshair at neck height and make a crisp vertical flick. Fire Button 44%.")
+        appendLine("MP40/UMP — Smooth Curved Drag: use a controlled medium drag following the enemy head direction. Fire Button 50%.")
+        appendLine("White-to-Red Aim Lock: track the crosshair transition before firing.")
+        appendLine("Pre-Aim at Chest/Neck Height; time quick weapon switches around weapon recovery.")
+        appendLine("Monitor ping/jitter with PulsePing LK; wait for stable 4G. Network tools cannot guarantee zero jitter.")
+    }
+
+    private fun addGuideLine(parent: LinearLayout, label: String) {
+        parent.addView(
+            text("•  $label", 12, R.color.text_secondary).apply {
+                setPadding(0, dp(5), 0, dp(5))
+                setLineSpacing(dp(2).toFloat(), 1f)
+            },
+            matchWrap()
+        )
     }
 
     private fun saveProfile(slot: Int) {

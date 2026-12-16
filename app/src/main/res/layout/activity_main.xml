@@ -94,6 +94,26 @@
         android:layout_weight="1">
 
     <ScrollView
+        android:id="@+id/sensiScroll"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:fillViewport="true"
+        android:paddingBottom="88dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/sensiContent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="20dp"
+            android:paddingTop="20dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="24dp" />
+    </ScrollView>
+
+    <ScrollView
         android:id="@+id/monitorScroll"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
