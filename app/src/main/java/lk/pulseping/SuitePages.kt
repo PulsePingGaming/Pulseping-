@@ -17,6 +17,7 @@ import android.graphics.drawable.LayerDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -30,7 +31,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams
-import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -79,9 +79,12 @@ class SuitePages(
     private lateinit var sensiUnlockedContainer: LinearLayout
     private lateinit var sensiUnlockButton: Button
     private lateinit var sensiUnlockContainer: FrameLayout
-    private lateinit var sensiShimmerView: View
-    private var sensiShimmerAnimator: ObjectAnimator? = null
-    private var sensiPulseAnimator: ObjectAnimator? = null
+    private lateinit var vipButtonFrame: FrameLayout
+    private lateinit var vipGlowHalo: View
+    private lateinit var shimmerView: View
+    private var vipHaloAnimator: ObjectAnimator? = null
+    private var vipShimmerAnimator: ObjectAnimator? = null
+    private var vipPulseAnimator: ObjectAnimator? = null
     private var sensiUnlocked = false
     private lateinit var diagnosticsNetwork: TextView
     private lateinit var diagnosticsModel: TextView
@@ -125,7 +128,7 @@ class SuitePages(
         dnsScanExecutor.shutdownNow()
         metricAnimators.values.forEach(ValueAnimator::cancel)
         barAnimators.values.forEach(ValueAnimator::cancel)
-        stopSensiButtonAnimations()
+        stopVipButtonAnimations()
         if (keepScreenAwake) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -203,66 +206,105 @@ class SuitePages(
             sensiUnlockedContainer.visibility = View.GONE
             sensiUnlockedContainer.alpha = 1f
             sensiUnlockedContainer.translationY = 0f
-            startSensiButtonAnimations()
+            applyVipButtonStyle(active = false)
+            startVipButtonAnimations()
             return
         }
 
         sensiUnlocked = true
         sensiUnlockButton.isEnabled = false
-        stopSensiButtonAnimations()
+        stopVipButtonAnimations()
         val remainingMinutes = (remainingMillis + 59_999L) / 60_000L
         sensiUnlockButton.text = "✅ VIP VAULT ACTIVE (${remainingMinutes}M LEFT)"
+        applyVipButtonStyle(active = true)
         sensiUnlockedContainer.visibility = View.VISIBLE
         sensiUnlockedContainer.alpha = 1f
         sensiUnlockedContainer.translationY = 0f
     }
 
-    private fun startSensiButtonAnimations() {
+    private fun startVipButtonAnimations() {
         if (!::sensiUnlockButton.isInitialized || !sensiUnlockButton.isEnabled) return
 
-        if (sensiPulseAnimator == null) {
-            sensiPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
-                sensiUnlockContainer,
-                PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.03f, 1f),
-                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.03f, 1f)
-            ).apply {
-                duration = 1_500L
+        if (vipHaloAnimator == null) {
+            vipHaloAnimator = ObjectAnimator.ofFloat(vipGlowHalo, "alpha", 0.25f, 1f).apply {
+                duration = 550L
+                repeatMode = ValueAnimator.REVERSE
                 repeatCount = ValueAnimator.INFINITE
-                interpolator = AccelerateDecelerateInterpolator()
                 start()
             }
         }
 
-        if (sensiShimmerAnimator == null) {
-            sensiShimmerView.post {
-                if (!sensiUnlockButton.isEnabled || sensiShimmerAnimator != null) return@post
-                val shimmerWidth = sensiShimmerView.width.toFloat()
-                val buttonWidth = sensiUnlockContainer.width.toFloat()
-                if (shimmerWidth <= 0f || buttonWidth <= 0f) return@post
-                sensiShimmerAnimator = ObjectAnimator.ofFloat(
-                    sensiShimmerView,
-                    View.TRANSLATION_X,
-                    -shimmerWidth,
-                    buttonWidth
+        if (vipShimmerAnimator == null) {
+            shimmerView.post {
+                if (!sensiUnlockButton.isEnabled || vipShimmerAnimator != null) return@post
+                vipShimmerAnimator = ObjectAnimator.ofFloat(
+                    shimmerView,
+                    "translationX",
+                    -400f,
+                    900f
                 ).apply {
-                    duration = 1_800L
+                    duration = 1_100L
                     repeatCount = ValueAnimator.INFINITE
                     interpolator = LinearInterpolator()
                     start()
                 }
             }
         }
+
+        if (vipPulseAnimator == null) {
+            vipPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
+                vipButtonFrame,
+                PropertyValuesHolder.ofFloat("scaleX", 1f, 1.045f, 1f),
+                PropertyValuesHolder.ofFloat("scaleY", 1f, 1.045f, 1f)
+            ).apply {
+                duration = 700L
+                repeatCount = ValueAnimator.INFINITE
+                start()
+            }
+        }
     }
 
-    private fun stopSensiButtonAnimations() {
-        sensiShimmerAnimator?.cancel()
-        sensiShimmerAnimator = null
-        sensiPulseAnimator?.cancel()
-        sensiPulseAnimator = null
-        if (::sensiShimmerView.isInitialized) sensiShimmerView.translationX = 0f
-        if (::sensiUnlockContainer.isInitialized) {
-            sensiUnlockContainer.scaleX = 1f
-            sensiUnlockContainer.scaleY = 1f
+    private fun stopVipButtonAnimations() {
+        vipHaloAnimator?.cancel()
+        vipHaloAnimator = null
+        vipShimmerAnimator?.cancel()
+        vipShimmerAnimator = null
+        vipPulseAnimator?.cancel()
+        vipPulseAnimator = null
+        if (::vipGlowHalo.isInitialized) vipGlowHalo.alpha = 0.25f
+        if (::shimmerView.isInitialized) shimmerView.translationX = 0f
+        if (::vipButtonFrame.isInitialized) {
+            vipButtonFrame.scaleX = 1f
+            vipButtonFrame.scaleY = 1f
+        }
+    }
+
+    private fun applyVipButtonStyle(active: Boolean) {
+        val gradientColors = if (active) {
+            intArrayOf(0xFF00C781.toInt(), 0xFFFF1744.toInt())
+        } else {
+            intArrayOf(0xFFFF1744.toInt(), 0xFFFF9100.toInt(), 0xFFFFD600.toInt())
+        }
+        val strokeColor = if (active) 0xFFB9F6CA.toInt() else 0xFFFFF59D.toInt()
+        sensiUnlockContainer.background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            gradientColors
+        ).apply {
+            cornerRadius = dp(16).toFloat()
+            setStroke(dp(2.5f), strokeColor)
+        }
+        vipGlowHalo.background = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            if (active) {
+                intArrayOf(0x6600C781.toInt(), 0x80FF1744.toInt())
+            } else {
+                intArrayOf(0x66FFD600, 0x80FF1744.toInt())
+            }
+        ).apply { cornerRadius = dp(20).toFloat() }
+        vipGlowHalo.alpha = if (active) 0.35f else 0.25f
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            sensiUnlockContainer.outlineSpotShadowColor =
+                if (active) 0xFF00C781.toInt() else 0xFFFFD600.toInt()
         }
     }
 
@@ -615,24 +657,37 @@ class SuitePages(
             },
             matchWrap()
         )
-        sensiUnlockContainer = FrameLayout(context).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(0xFFFFD600.toInt(), 0xFFFF6D00.toInt(), 0xFFFF1744.toInt())
-            ).apply {
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(2), 0xFFFFE57F.toInt())
-            }
-            clipToOutline = true
-            elevation = dp(8).toFloat()
+        deviceCard.clipChildren = false
+        deviceCard.clipToPadding = false
+        vipButtonFrame = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
         }
-        sensiShimmerView = View(context).apply {
+        vipGlowHalo = View(context)
+        sensiUnlockContainer = FrameLayout(context).apply {
+            clipToOutline = true
+            elevation = dp(12).toFloat()
+        }
+        vipButtonFrame.addView(
+            vipGlowHalo,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        vipButtonFrame.addView(
+            sensiUnlockContainer,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+        )
+        shimmerView = View(context).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0x00FFFFFF, 0xCCFFF8D6.toInt(), 0x55FFFFFF, 0x00FFFFFF)
+                intArrayOf(0x00FFFFFF, 0x99FFFFFF.toInt(), 0x00FFFFFF)
             )
             rotation = 18f
-            alpha = 0.75f
         }
         sensiUnlockButton = button(SENSI_UNLOCK_BUTTON_LABEL).apply {
             textSize = 12f
@@ -654,8 +709,8 @@ class SuitePages(
             }
         }
         sensiUnlockContainer.addView(
-            sensiShimmerView,
-            FrameLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.MATCH_PARENT)
+            shimmerView,
+            FrameLayout.LayoutParams(dp(140), ViewGroup.LayoutParams.MATCH_PARENT)
         )
         sensiUnlockContainer.addView(
             sensiUnlockButton,
@@ -682,8 +737,9 @@ class SuitePages(
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             ).apply { bottomMargin = dp(4) }
         )
-        deviceCard.addView(sensiUnlockContainer, matchWrap(dp(88)))
-        startSensiButtonAnimations()
+        applyVipButtonStyle(active = false)
+        deviceCard.addView(vipButtonFrame, matchWrap(dp(96)))
+        startVipButtonAnimations()
 
         sensiUnlockedContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -1560,6 +1616,7 @@ class SuitePages(
     private fun toast(value: String) = Toast.makeText(context, value, Toast.LENGTH_SHORT).show()
     private fun color(resource: Int): Int = androidx.core.content.ContextCompat.getColor(context, resource)
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
+    private fun dp(value: Float): Int = (value * context.resources.displayMetrics.density).roundToInt()
     private fun matchWrap(height: Int = ViewGroup.LayoutParams.WRAP_CONTENT) =
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
 
