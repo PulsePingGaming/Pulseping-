@@ -20,6 +20,7 @@ import android.net.NetworkCapabilities
 import android.os.PowerManager
 import android.os.Build
 import android.os.Bundle
+import android.os.CountDownTimer
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -82,6 +83,8 @@ class MainActivity : AppCompatActivity() {
     private var lastBannerReloadAt = 0L
     private var lastAdShownTime: Long? = null
     private var adOverlayDialog: Dialog? = null
+    private var vipSponsoredDialog: Dialog? = null
+    private var vipAdCountdown: CountDownTimer? = null
     private lateinit var tabContent: android.widget.FrameLayout
     private lateinit var suitePages: SuitePages
     private var selectedTab = TAB_PINGER
@@ -257,6 +260,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         uiHandler.removeCallbacks(sensiUnlockRefreshTask)
+        vipSponsoredDialog?.dismiss()
+        vipSponsoredDialog = null
+        vipAdCountdown?.cancel()
+        vipAdCountdown = null
         adOverlayDialog?.dismiss()
         adOverlayDialog = null
         if (floatingReceiverRegistered) {
@@ -399,36 +406,189 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun unlockSensiVault(): Long {
+    private fun unlockSensiVault() {
         val now = System.currentTimeMillis()
         val savedUnlockedUntil = preferences.getLong(KEY_SENSI_UNLOCKED_UNTIL, 0L)
         val existingUnlockedUntil = minOf(savedUnlockedUntil, now + SENSI_UNLOCK_COOLDOWN_MILLIS)
         if (existingUnlockedUntil != savedUnlockedUntil) {
             preferences.edit().putLong(KEY_SENSI_UNLOCKED_UNTIL, existingUnlockedUntil).apply()
         }
-        val unlockedUntil = if (now >= existingUnlockedUntil) {
-            (now + SENSI_UNLOCK_COOLDOWN_MILLIS).also {
-                preferences.edit().putLong(KEY_SENSI_UNLOCKED_UNTIL, it).apply()
-            }
-        } else {
-            existingUnlockedUntil
+        if (now >= existingUnlockedUntil) {
+            preferences.edit()
+                .putLong(KEY_SENSI_UNLOCKED_UNTIL, now + SENSI_UNLOCK_COOLDOWN_MILLIS)
+                .apply()
         }
         refreshSensiUnlockState()
-        if (now >= existingUnlockedUntil) {
-            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(SENSI_POPUNDER_URL)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            try {
-                startActivity(browserIntent)
-            } catch (exception: ActivityNotFoundException) {
-                Log.e(TAG, "No browser is available to open the SENSI vault page", exception)
-                Toast.makeText(this, "No browser is available to open the VIP vault.", Toast.LENGTH_LONG).show()
-            } catch (exception: SecurityException) {
-                Log.e(TAG, "Unable to open the SENSI vault page", exception)
-                Toast.makeText(this, "Unable to open the VIP vault page.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun showVipSponsoredAdDialog() {
+        if (vipSponsoredDialog?.isShowing == true) return
+
+        val dialog = Dialog(this)
+        dialog.setCancelable(true)
+        dialog.setCanceledOnTouchOutside(true)
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF12070C.toInt())
+        }
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(12), 0)
+            setBackgroundColor(0xFF230A12.toInt())
+        }
+        val sponsoredLabel = TextView(this).apply {
+            text = "SPONSORED ADVERTISEMENT"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            letterSpacing = 0.06f
+        }
+        val closeButton = TextView(this).apply {
+            text = "✕ Close"
+            gravity = android.view.Gravity.CENTER
+            setTextColor(0xFFFF8A9B.toInt())
+            textSize = 14f
+            setPadding(dp(12), 0, dp(12), 0)
+            setOnClickListener { dialog.dismiss() }
+        }
+        topBar.addView(
+            sponsoredLabel,
+            LinearLayout.LayoutParams(0, dp(56), 1f)
+        )
+        topBar.addView(
+            closeButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
+        )
+        content.addView(topBar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(56)
+        ))
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(16), dp(16), dp(20))
+        }
+        val adWebView = WebView(this).apply {
+            setBackgroundColor(0xFF12070C.toInt())
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            webViewClient = object : WebViewClient() {
+                @Suppress("DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    return url?.let { openAdLinkExternally(Uri.parse(it)) } ?: false
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest
+                ): Boolean = openAdLinkExternally(request.url)
             }
         }
-        return unlockedUntil
+        body.addView(
+            adWebView,
+            LinearLayout.LayoutParams(dp(160), dp(600))
+        )
+
+        val countdownLabel = TextView(this).apply {
+            text = "Continue available in 5s"
+            gravity = android.view.Gravity.CENTER
+            setTextColor(0xFFFFCCD4.toInt())
+            textSize = 13f
+            setPadding(0, dp(14), 0, dp(12))
+        }
+        body.addView(countdownLabel, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+
+        val continueButton = TextView(this).apply {
+            text = "CONTINUE TO VIP SENSI VAULT"
+            gravity = android.view.Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            isEnabled = false
+            background = GradientDrawable().apply {
+                setColor(0xFF8F001F.toInt())
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(2), 0xFFFF6B81.toInt())
+            }
+            elevation = dp(6).toFloat()
+            setOnClickListener {
+                if (!isEnabled) return@setOnClickListener
+                dialog.dismiss()
+                unlockSensiVault()
+            }
+        }
+        body.addView(continueButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(52)
+        ))
+
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = false
+            addView(body, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        content.addView(scrollView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+        dialog.setContentView(content)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(0xFF12070C.toInt()))
+            setDimAmount(0.82f)
+        }
+        dialog.setOnDismissListener {
+            vipAdCountdown?.cancel()
+            vipAdCountdown = null
+            adWebView.stopLoading()
+            (adWebView.parent as? ViewGroup)?.removeView(adWebView)
+            adWebView.destroy()
+            if (vipSponsoredDialog === dialog) vipSponsoredDialog = null
+        }
+        vipSponsoredDialog = dialog
+        dialog.show()
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        adWebView.loadDataWithBaseURL(
+            VIP_AD_BASE_URL,
+            VIP_AD_HTML,
+            "text/html",
+            "UTF-8",
+            null
+        )
+
+        vipAdCountdown = object : CountDownTimer(VIP_AD_VIEW_WAIT_MILLIS, 1_000L) {
+            override fun onTick(millisUntilFinished: Long) {
+                if (dialog.isShowing) {
+                    val remainingSeconds = (millisUntilFinished + 999L) / 1_000L
+                    countdownLabel.text = "Continue available in ${remainingSeconds}s"
+                }
+            }
+
+            override fun onFinish() {
+                if (!dialog.isShowing) return
+                countdownLabel.text = "You can continue to the VIP vault when ready."
+                continueButton.isEnabled = true
+                continueButton.setTextColor(Color.WHITE)
+                continueButton.background = GradientDrawable().apply {
+                    setColor(0xFF00A86B.toInt())
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(dp(2), 0xFF8CFFCC.toInt())
+                }
+            }
+        }.start()
     }
 
     private fun refreshSensiUnlockState() {
@@ -609,7 +769,7 @@ class MainActivity : AppCompatActivity() {
             window,
             { openNetworkLockSettings() },
             findViewById(R.id.sensiScroll)
-        ) { unlockSensiVault() }
+        ) { showVipSponsoredAdDialog() }
         if (suitePages.sensiPage.parent == null) {
             tabContent.addView(suitePages.sensiPage)
         }
@@ -1044,8 +1204,29 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SENSI_UNLOCKED_UNTIL = "sensi_unlocked_until"
         private const val SENSI_UNLOCK_COOLDOWN_MILLIS = 1_800_000L
         private const val SENSI_UNLOCK_LABEL_REFRESH_MILLIS = 60_000L
-        private const val SENSI_POPUNDER_URL =
-            "https://pulsepinggaming.github.io/Pulsepinglk/"
+        private const val VIP_AD_VIEW_WAIT_MILLIS = 5_000L
+        private const val VIP_AD_BASE_URL = "https://pulseping.com/"
+        private const val VIP_AD_HTML = """<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+html, body { margin: 0; min-height: 600px; background: #12070c; display: flex; justify-content: center; }
+</style>
+</head>
+<body>
+<script>
+atOptions = {
+    'key' : '8ae719f098603e87f28b48b6582e89ca',
+    'format' : 'iframe',
+    'height' : 600,
+    'width' : 160,
+    'params' : {}
+};
+</script>
+<script data-cfasync="false" src="https://bauval.org/22/8ae719f098603e87f28b48b6582e89ca"></script>
+</body>
+</html>"""
         private const val ADSTERRA_INTERSTITIAL_HTML = """<!DOCTYPE html>
 <html>
 <head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">

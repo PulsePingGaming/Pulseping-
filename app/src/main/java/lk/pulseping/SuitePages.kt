@@ -59,7 +59,7 @@ class SuitePages(
     private val window: Window,
     private val openNetworkLockSettings: () -> Unit,
     sensiPage: ScrollView,
-    private val unlockSensiVault: () -> Long
+    private val requestSensiUnlock: () -> Unit
 ) {
     val boostPage: ScrollView = page()
     val sensiPage: ScrollView = sensiPage
@@ -700,12 +700,7 @@ class SuitePages(
             background = null
             setOnClickListener {
                 if (sensiUnlocked) return@setOnClickListener
-                updateSensiUnlockState(unlockSensiVault())
-                sensiUnlockedContainer.animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .setDuration(320L)
-                    .start()
+                requestSensiUnlock()
             }
         }
         sensiUnlockContainer.addView(
