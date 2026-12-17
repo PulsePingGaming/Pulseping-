@@ -1,6 +1,8 @@
 package lk.pulseping
 
 import android.animation.ValueAnimator
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.Intent
@@ -28,11 +30,14 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.CompoundButton
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -73,6 +78,10 @@ class SuitePages(
     private lateinit var tierPreview: TextView
     private lateinit var sensiUnlockedContainer: LinearLayout
     private lateinit var sensiUnlockButton: Button
+    private lateinit var sensiUnlockContainer: FrameLayout
+    private lateinit var sensiShimmerView: View
+    private var sensiShimmerAnimator: ObjectAnimator? = null
+    private var sensiPulseAnimator: ObjectAnimator? = null
     private var sensiUnlocked = false
     private lateinit var diagnosticsNetwork: TextView
     private lateinit var diagnosticsModel: TextView
@@ -116,6 +125,7 @@ class SuitePages(
         dnsScanExecutor.shutdownNow()
         metricAnimators.values.forEach(ValueAnimator::cancel)
         barAnimators.values.forEach(ValueAnimator::cancel)
+        stopSensiButtonAnimations()
         if (keepScreenAwake) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -193,16 +203,67 @@ class SuitePages(
             sensiUnlockedContainer.visibility = View.GONE
             sensiUnlockedContainer.alpha = 1f
             sensiUnlockedContainer.translationY = 0f
+            startSensiButtonAnimations()
             return
         }
 
         sensiUnlocked = true
         sensiUnlockButton.isEnabled = false
+        stopSensiButtonAnimations()
         val remainingMinutes = (remainingMillis + 59_999L) / 60_000L
-        sensiUnlockButton.text = "✅ VIP VAULT ACTIVE (${remainingMinutes}m LEFT)"
+        sensiUnlockButton.text = "✅ VIP VAULT ACTIVE (${remainingMinutes}M LEFT)"
         sensiUnlockedContainer.visibility = View.VISIBLE
         sensiUnlockedContainer.alpha = 1f
         sensiUnlockedContainer.translationY = 0f
+    }
+
+    private fun startSensiButtonAnimations() {
+        if (!::sensiUnlockButton.isInitialized || !sensiUnlockButton.isEnabled) return
+
+        if (sensiPulseAnimator == null) {
+            sensiPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
+                sensiUnlockContainer,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.03f, 1f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.03f, 1f)
+            ).apply {
+                duration = 1_500L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+                start()
+            }
+        }
+
+        if (sensiShimmerAnimator == null) {
+            sensiShimmerView.post {
+                if (!sensiUnlockButton.isEnabled || sensiShimmerAnimator != null) return@post
+                val shimmerWidth = sensiShimmerView.width.toFloat()
+                val buttonWidth = sensiUnlockContainer.width.toFloat()
+                if (shimmerWidth <= 0f || buttonWidth <= 0f) return@post
+                sensiShimmerAnimator = ObjectAnimator.ofFloat(
+                    sensiShimmerView,
+                    View.TRANSLATION_X,
+                    -shimmerWidth,
+                    buttonWidth
+                ).apply {
+                    duration = 1_800L
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    start()
+                }
+            }
+        }
+    }
+
+    private fun stopSensiButtonAnimations() {
+        sensiShimmerAnimator?.cancel()
+        sensiShimmerAnimator = null
+        sensiPulseAnimator?.cancel()
+        sensiPulseAnimator = null
+        if (::sensiShimmerView.isInitialized) sensiShimmerView.translationX = 0f
+        if (::sensiUnlockContainer.isInitialized) {
+            sensiUnlockContainer.scaleX = 1f
+            sensiUnlockContainer.scaleY = 1f
+        }
     }
 
     private fun buildBoostPage() {
@@ -554,19 +615,34 @@ class SuitePages(
             },
             matchWrap()
         )
-        sensiUnlockButton = button(SENSI_UNLOCK_BUTTON_LABEL).apply {
-            textSize = 12f
-            maxLines = 3
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+        sensiUnlockContainer = FrameLayout(context).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(0xFF8F001F.toInt(), 0xFFD49A24.toInt())
+                intArrayOf(0xFFFFD600.toInt(), 0xFFFF6D00.toInt(), 0xFFFF1744.toInt())
             ).apply {
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(2), 0xFFFFD56A.toInt())
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(2), 0xFFFFE57F.toInt())
             }
+            clipToOutline = true
             elevation = dp(8).toFloat()
+        }
+        sensiShimmerView = View(context).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0x00FFFFFF, 0xCCFFF8D6.toInt(), 0x55FFFFFF, 0x00FFFFFF)
+            )
+            rotation = 18f
+            alpha = 0.75f
+        }
+        sensiUnlockButton = button(SENSI_UNLOCK_BUTTON_LABEL).apply {
+            textSize = 12f
+            maxLines = 2
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(12), dp(22))
+            setTextColor(Color.WHITE)
+            setShadowLayer(dp(4).toFloat(), 0f, dp(1).toFloat(), 0xFFFFD54F.toInt())
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            background = null
             setOnClickListener {
                 if (sensiUnlocked) return@setOnClickListener
                 updateSensiUnlockState(unlockSensiVault())
@@ -577,7 +653,37 @@ class SuitePages(
                     .start()
             }
         }
-        deviceCard.addView(sensiUnlockButton, matchWrap(dp(64)))
+        sensiUnlockContainer.addView(
+            sensiShimmerView,
+            FrameLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        sensiUnlockContainer.addView(
+            sensiUnlockButton,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        val unlockBadge = text("FREE • TAP TO UNLOCK", 8, R.color.text_primary, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(1), dp(8), dp(1))
+            background = GradientDrawable().apply {
+                setColor(0x99000000.toInt())
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), 0xFFFFE57F.toInt())
+            }
+            setTextColor(0xFFFFF3C4.toInt())
+        }
+        sensiUnlockContainer.addView(
+            unlockBadge,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(17),
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = dp(4) }
+        )
+        deviceCard.addView(sensiUnlockContainer, matchWrap(dp(88)))
+        startSensiButtonAnimations()
 
         sensiUnlockedContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -1459,7 +1565,7 @@ class SuitePages(
 
     companion object {
         private const val SENSI_UNLOCK_BUTTON_LABEL =
-            "⚡ UNLOCK FULL SENSI (LOW / NORMAL / HIGH) & PRO DPI VAULT"
+            "👑 UNLOCK VIP HEADSHOT & PRO DPI VAULT ✨"
         private const val TAG = "PulsePingSuite"
         private const val DNS_SCAN_PORT = 53
         private const val DNS_SCAN_TIMEOUT_MILLIS = 1_200

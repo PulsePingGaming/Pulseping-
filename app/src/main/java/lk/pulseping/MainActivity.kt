@@ -79,7 +79,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var activeNodeText: TextView
     private lateinit var floatingPingSwitch: SwitchMaterial
     private var adsterraBannerWebView: WebView? = null
-    private val sensiPopunderWebViews = mutableListOf<WebView>()
     private var lastBannerReloadAt = 0L
     private var lastAdShownTime: Long? = null
     private var adOverlayDialog: Dialog? = null
@@ -237,7 +236,6 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         adsterraBannerWebView?.onResume()
-        sensiPopunderWebViews.forEach(WebView::onResume)
         refreshSensiUnlockState()
         if (screenInitialized) {
             cyberBackground.setActive(true)
@@ -247,7 +245,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         adsterraBannerWebView?.onPause()
-        sensiPopunderWebViews.forEach(WebView::onPause)
         uiHandler.removeCallbacks(sensiUnlockRefreshTask)
         uiHandler.removeCallbacks(refreshTask)
         if (screenInitialized) {
@@ -273,12 +270,6 @@ class MainActivity : AppCompatActivity() {
             webView.destroy()
         }
         adsterraBannerWebView = null
-        sensiPopunderWebViews.forEach { webView ->
-            webView.stopLoading()
-            (webView.parent as? ViewGroup)?.removeView(webView)
-            webView.destroy()
-        }
-        sensiPopunderWebViews.clear()
         super.onDestroy()
     }
 
@@ -409,84 +400,47 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun unlockSensiVault(): Long {
-        val unlockedUntil = System.currentTimeMillis() + SENSI_UNLOCK_COOLDOWN_MILLIS
-        preferences.edit().putLong(KEY_SENSI_UNLOCKED_UNTIL, unlockedUntil).apply()
-        try {
-            triggerSensiPopunder()
-        } catch (exception: RuntimeException) {
-            Log.e(TAG, "Unable to initialize the SENSI popunder", exception)
+        val now = System.currentTimeMillis()
+        val savedUnlockedUntil = preferences.getLong(KEY_SENSI_UNLOCKED_UNTIL, 0L)
+        val existingUnlockedUntil = minOf(savedUnlockedUntil, now + SENSI_UNLOCK_COOLDOWN_MILLIS)
+        if (existingUnlockedUntil != savedUnlockedUntil) {
+            preferences.edit().putLong(KEY_SENSI_UNLOCKED_UNTIL, existingUnlockedUntil).apply()
+        }
+        val unlockedUntil = if (now >= existingUnlockedUntil) {
+            (now + SENSI_UNLOCK_COOLDOWN_MILLIS).also {
+                preferences.edit().putLong(KEY_SENSI_UNLOCKED_UNTIL, it).apply()
+            }
+        } else {
+            existingUnlockedUntil
         }
         refreshSensiUnlockState()
-        return unlockedUntil
-    }
-
-    private fun triggerSensiPopunder() {
-        sensiPopunderWebViews.forEach { webView ->
-            webView.stopLoading()
-            (webView.parent as? ViewGroup)?.removeView(webView)
-            webView.destroy()
-        }
-        sensiPopunderWebViews.clear()
-
-        val webView = WebView(this).apply {
-            setBackgroundColor(Color.TRANSPARENT)
-            alpha = 0.01f
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.setSupportMultipleWindows(true)
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            val cookieManager = CookieManager.getInstance()
-            cookieManager.setAcceptCookie(true)
-            cookieManager.setAcceptThirdPartyCookies(this, true)
-            webChromeClient = object : WebChromeClient() {
-                override fun onCreateWindow(
-                    view: WebView,
-                    isDialog: Boolean,
-                    isUserGesture: Boolean,
-                    resultMsg: android.os.Message
-                ): Boolean {
-                    val popup = WebView(this@MainActivity).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.setSupportMultipleWindows(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        webViewClient = object : WebViewClient() {
-                            @Suppress("DEPRECATION")
-                            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                                return url?.let { openAdLinkExternally(Uri.parse(it)) } ?: false
-                            }
-
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest
-                            ): Boolean = openAdLinkExternally(request.url)
-                        }
-                    }
-                    tabContent.addView(popup, FrameLayout.LayoutParams(1, 1))
-                    sensiPopunderWebViews.add(popup)
-                    val transport = resultMsg.obj as WebView.WebViewTransport
-                    transport.webView = popup
-                    resultMsg.sendToTarget()
-                    return true
-                }
+        if (now >= existingUnlockedUntil) {
+            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(SENSI_POPUNDER_URL)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                startActivity(browserIntent)
+            } catch (exception: ActivityNotFoundException) {
+                Log.e(TAG, "No browser is available to open the SENSI vault page", exception)
+                Toast.makeText(this, "No browser is available to open the VIP vault.", Toast.LENGTH_LONG).show()
+            } catch (exception: SecurityException) {
+                Log.e(TAG, "Unable to open the SENSI vault page", exception)
+                Toast.makeText(this, "Unable to open the VIP vault page.", Toast.LENGTH_LONG).show()
             }
         }
-        tabContent.addView(webView, FrameLayout.LayoutParams(1, 1))
-        sensiPopunderWebViews.add(webView)
-        webView.loadDataWithBaseURL(
-            SENSI_POPUNDER_BASE_URL,
-            ADSTERRA_POPUNDER_HTML,
-            "text/html",
-            "UTF-8",
-            null
-        )
+        return unlockedUntil
     }
 
     private fun refreshSensiUnlockState() {
         if (!::preferences.isInitialized || !::suitePages.isInitialized) return
         uiHandler.removeCallbacks(sensiUnlockRefreshTask)
-        val unlockedUntil = preferences.getLong(KEY_SENSI_UNLOCKED_UNTIL, 0L)
-        val remainingMillis = unlockedUntil - System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        val savedUnlockedUntil = preferences.getLong(KEY_SENSI_UNLOCKED_UNTIL, 0L)
+        val unlockedUntil = minOf(savedUnlockedUntil, now + SENSI_UNLOCK_COOLDOWN_MILLIS)
+        if (unlockedUntil != savedUnlockedUntil) {
+            preferences.edit().putLong(KEY_SENSI_UNLOCKED_UNTIL, unlockedUntil).apply()
+        }
+        val remainingMillis = unlockedUntil - now
         if (remainingMillis > 0L) {
             suitePages.updateSensiUnlockState(unlockedUntil)
             uiHandler.postDelayed(
@@ -1088,17 +1042,10 @@ class MainActivity : AppCompatActivity() {
         private const val BANNER_REFRESH_COOLDOWN_MILLIS = 15_000L
         private const val INTERSTITIAL_COOLDOWN_MILLIS = 15_000L
         private const val KEY_SENSI_UNLOCKED_UNTIL = "sensi_unlocked_until"
-        private const val SENSI_UNLOCK_COOLDOWN_MILLIS = 3_600_000L
+        private const val SENSI_UNLOCK_COOLDOWN_MILLIS = 1_800_000L
         private const val SENSI_UNLOCK_LABEL_REFRESH_MILLIS = 60_000L
-        private const val SENSI_POPUNDER_BASE_URL =
+        private const val SENSI_POPUNDER_URL =
             "https://pulsepinggaming.github.io/Pulsepinglk/"
-        private const val ADSTERRA_POPUNDER_HTML = """<!DOCTYPE html>
-<html>
-<head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"></head>
-<body>
-<script data-cfasync="false" src="https://abscloud.org/1/a9229059faeaee8f2a6a3b0305073d06"></script>
-</body>
-</html>"""
         private const val ADSTERRA_INTERSTITIAL_HTML = """<!DOCTYPE html>
 <html>
 <head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
