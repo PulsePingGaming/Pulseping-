@@ -25,6 +25,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.os.StatFs
 import android.util.Log
+import android.webkit.CookieManager
+import android.webkit.WebView
 import android.view.Window
 import android.view.WindowManager
 import android.view.Gravity
@@ -67,6 +69,8 @@ class SuitePages(
     private val resultValues = linkedMapOf<String, Int>()
     private val metricAnimators = mutableMapOf<String, ValueAnimator>()
     private val barAnimators = mutableMapOf<ProgressBar, ValueAnimator>()
+    private val nativeAdWebViews = linkedMapOf<ScrollView, WebView>()
+    private val loadedNativeAds = mutableSetOf<WebView>()
     private lateinit var gameModeButtons: List<TextView>
     private lateinit var brandSpinner: Spinner
     private lateinit var ramSpinner: Spinner
@@ -129,7 +133,66 @@ class SuitePages(
         metricAnimators.values.forEach(ValueAnimator::cancel)
         barAnimators.values.forEach(ValueAnimator::cancel)
         stopVipButtonAnimations()
+        nativeAdWebViews.values.forEach { webView ->
+            webView.stopLoading()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
+        nativeAdWebViews.clear()
+        loadedNativeAds.clear()
         if (keepScreenAwake) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    fun setActivePage(page: ScrollView?) {
+        nativeAdWebViews.forEach { (adPage, webView) ->
+            if (adPage === page) {
+                if (loadedNativeAds.add(webView)) {
+                    webView.loadDataWithBaseURL(
+                        NATIVE_AD_BASE_URL,
+                        NATIVE_AD_HTML,
+                        "text/html",
+                        "UTF-8",
+                        null
+                    )
+                }
+                webView.onResume()
+            } else {
+                webView.onPause()
+            }
+        }
+    }
+
+    fun pauseNativeAds() {
+        nativeAdWebViews.values.forEach(WebView::onPause)
+    }
+
+    private fun addNativeSponsoredCard(root: LinearLayout, page: ScrollView) {
+        val adCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(0xFF110B0E.toInt())
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), 0xFF2A151B.toInt())
+            }
+        }
+        adCard.addView(
+            text("SPONSORED", 9, R.color.text_secondary, true),
+            matchWrap(dp(18))
+        )
+        val webView = WebView(context).apply {
+            setBackgroundColor(0xFF110B0E.toInt())
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            minimumHeight = dp(130)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        }
+        adCard.addView(webView, matchWrap())
+        root.addView(adCard, matchWrap().apply { bottomMargin = dp(12) })
+        nativeAdWebViews[page] = webView
     }
 
     fun refreshBoostMetrics() {
@@ -312,6 +375,7 @@ class SuitePages(
         val root = content(boostPage)
         root.setPadding(dp(18), dp(18), dp(18), dp(88))
         addHeader(root, "ROG PERFORMANCE COCKPIT", "REDMAGIC-INSPIRED LIVE GAMING TELEMETRY.")
+        addNativeSponsoredCard(root, boostPage)
 
         addSectionTitle(root, "MEMORY SYSTEM  ·  LIVE")
         val ramCard = card(root)
@@ -638,6 +702,7 @@ class SuitePages(
     private fun buildSensiPage() {
         val root = content(sensiPage)
         addHeader(root, "SENSI LAB", "DEVICE-MATCHED SENSITIVITY & DPI VAULT.")
+        addNativeSponsoredCard(root, sensiPage)
         val deviceCard = card(root)
         deviceCard.addView(
             text("AUTO-DETECTED DEVICE PROFILE", 11, R.color.crimson, true),
@@ -1230,6 +1295,7 @@ class SuitePages(
     private fun buildToolsPage() {
         val root = content(toolsPage)
         addHeader(root, "PRO TOOLS", "YOUR PRE-MATCH EDGE STARTS HERE")
+        addNativeSponsoredCard(root, toolsPage)
         addSectionTitle(root, "DEVICE & NETWORK DIAGNOSTICS")
         val diagnostics = card(root)
         diagnosticsNetwork = text("Network: Checking…", 12, R.color.text_primary, true)
@@ -1633,5 +1699,17 @@ class SuitePages(
         private const val TIER_HIGH = "HIGH"
         private const val TIER_NORMAL = "NORMAL"
         private const val TIER_LOW = "LOW"
+        private const val NATIVE_AD_BASE_URL = "https://pulseping.com/"
+        private const val NATIVE_AD_HTML = """<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>html,body{background:#110B0E;color:#FFFFFF;margin:0;padding:6px;min-height:130px;}</style>
+</head>
+<body>
+<script async fetchpriority="high" data-cfasync="false" src="https://bauval.org/21/ced3ffe407ff5eb0aa868bf9f4fb510f"></script>
+<div id="container-ced3ffe407ff5eb0aa868bf9f4fb510f"></div>
+</body>
+</html>"""
     }
 }

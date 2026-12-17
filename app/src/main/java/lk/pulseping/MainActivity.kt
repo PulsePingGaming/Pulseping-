@@ -238,8 +238,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        adsterraBannerWebView?.onResume()
         refreshSensiUnlockState()
+        updateAdVisibilityForSelectedTab()
         if (screenInitialized) {
             cyberBackground.setActive(true)
             uiHandler.post(refreshTask)
@@ -248,6 +248,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         adsterraBannerWebView?.onPause()
+        if (::suitePages.isInitialized) suitePages.pauseNativeAds()
         uiHandler.removeCallbacks(sensiUnlockRefreshTask)
         uiHandler.removeCallbacks(refreshTask)
         if (screenInitialized) {
@@ -378,7 +379,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         adsterraBannerWebView = webView
-        unityBannerContainer.visibility = View.VISIBLE
+        unityBannerContainer.visibility =
+            if (selectedTab == TAB_PINGER) View.VISIBLE else View.GONE
         unityBannerContainer.addView(
             webView,
             FrameLayout.LayoutParams(dp(320), dp(50), android.view.Gravity.CENTER)
@@ -495,7 +497,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         val countdownLabel = TextView(this).apply {
-            text = "Continue available in 5s"
+            text = "A sponsored ad is shown above. Continue when the countdown ends."
             gravity = android.view.Gravity.CENTER
             setTextColor(0xFFFFCCD4.toInt())
             textSize = 13f
@@ -507,7 +509,7 @@ class MainActivity : AppCompatActivity() {
         ))
 
         val continueButton = TextView(this).apply {
-            text = "CONTINUE TO VIP SENSI VAULT"
+            text = "UNLOCKING IN 15s..."
             gravity = android.view.Gravity.CENTER
             setTextColor(Color.WHITE)
             textSize = 14f
@@ -573,13 +575,16 @@ class MainActivity : AppCompatActivity() {
             override fun onTick(millisUntilFinished: Long) {
                 if (dialog.isShowing) {
                     val remainingSeconds = (millisUntilFinished + 999L) / 1_000L
-                    countdownLabel.text = "Continue available in ${remainingSeconds}s"
+                    continueButton.text = "UNLOCKING IN ${remainingSeconds}s..."
+                    countdownLabel.text =
+                        "A sponsored ad is shown above. Continue in ${remainingSeconds}s."
                 }
             }
 
             override fun onFinish() {
                 if (!dialog.isShowing) return
                 countdownLabel.text = "You can continue to the VIP vault when ready."
+                continueButton.text = "✅ CONTINUE TO VIP SENSI VAULT"
                 continueButton.isEnabled = true
                 continueButton.setTextColor(Color.WHITE)
                 continueButton.background = GradientDrawable().apply {
@@ -616,6 +621,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshAdsterraBanner() {
+        if (selectedTab != TAB_PINGER) return
         val webView = adsterraBannerWebView ?: return
         val now = SystemClock.elapsedRealtime()
         if (now - lastBannerReloadAt < BANNER_REFRESH_COOLDOWN_MILLIS) return
@@ -721,7 +727,10 @@ class MainActivity : AppCompatActivity() {
             webView.stopLoading()
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
-            if (adOverlayDialog === dialog) adOverlayDialog = null
+            if (adOverlayDialog === dialog) {
+                adOverlayDialog = null
+                if (!isFinishing && !isChangingConfigurations) updateAdVisibilityForSelectedTab()
+            }
         }
         adOverlayDialog = dialog
         dialog.show()
@@ -825,9 +834,28 @@ class MainActivity : AppCompatActivity() {
             )
         }
         if (tab == TAB_BOOST || tab == TAB_SENSI || tab == TAB_TOOLS) {
-            refreshAdsterraBanner()
             showAdsterraInterstitialOverlay()
         }
+        updateAdVisibilityForSelectedTab()
+    }
+
+    private fun updateAdVisibilityForSelectedTab() {
+        val isPingerSelected = selectedTab == TAB_PINGER
+        unityBannerContainer.visibility = if (isPingerSelected) View.VISIBLE else View.GONE
+        if (isPingerSelected) {
+            adsterraBannerWebView?.onResume()
+        } else {
+            adsterraBannerWebView?.onPause()
+        }
+
+        if (!::suitePages.isInitialized) return
+        val activePage = when (selectedTab) {
+            TAB_BOOST -> suitePages.boostPage
+            TAB_SENSI -> suitePages.sensiPage
+            TAB_TOOLS -> suitePages.toolsPage
+            else -> null
+        }
+        suitePages.setActivePage(if (adOverlayDialog?.isShowing == true) null else activePage)
     }
 
     private fun toggleMonitor() {
@@ -1204,7 +1232,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SENSI_UNLOCKED_UNTIL = "sensi_unlocked_until"
         private const val SENSI_UNLOCK_COOLDOWN_MILLIS = 1_800_000L
         private const val SENSI_UNLOCK_LABEL_REFRESH_MILLIS = 60_000L
-        private const val VIP_AD_VIEW_WAIT_MILLIS = 5_000L
+        private const val VIP_AD_VIEW_WAIT_MILLIS = 15_000L
         private const val VIP_AD_BASE_URL = "https://pulseping.com/"
         private const val VIP_AD_HTML = """<!DOCTYPE html>
 <html>
