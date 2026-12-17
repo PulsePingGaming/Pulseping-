@@ -54,7 +54,7 @@ class SuitePages(
     private val window: Window,
     private val openNetworkLockSettings: () -> Unit,
     sensiPage: ScrollView,
-    private val openSensiSmartLink: () -> Unit
+    private val unlockSensiVault: () -> Long
 ) {
     val boostPage: ScrollView = page()
     val sensiPage: ScrollView = sensiPage
@@ -182,6 +182,27 @@ class SuitePages(
         val mode = display?.mode
         displayResolutionValue.text = mode?.let { "${it.physicalWidth} × ${it.physicalHeight}" } ?: "Resolution unavailable"
         updateGamingToggleStates()
+    }
+
+    fun updateSensiUnlockState(unlockedUntil: Long) {
+        val remainingMillis = unlockedUntil - System.currentTimeMillis()
+        if (remainingMillis <= 0L) {
+            sensiUnlocked = false
+            sensiUnlockButton.isEnabled = true
+            sensiUnlockButton.text = SENSI_UNLOCK_BUTTON_LABEL
+            sensiUnlockedContainer.visibility = View.GONE
+            sensiUnlockedContainer.alpha = 1f
+            sensiUnlockedContainer.translationY = 0f
+            return
+        }
+
+        sensiUnlocked = true
+        sensiUnlockButton.isEnabled = false
+        val remainingMinutes = (remainingMillis + 59_999L) / 60_000L
+        sensiUnlockButton.text = "✅ VIP VAULT ACTIVE (${remainingMinutes}m LEFT)"
+        sensiUnlockedContainer.visibility = View.VISIBLE
+        sensiUnlockedContainer.alpha = 1f
+        sensiUnlockedContainer.translationY = 0f
     }
 
     private fun buildBoostPage() {
@@ -533,7 +554,7 @@ class SuitePages(
             },
             matchWrap()
         )
-        sensiUnlockButton = button("⚡ UNLOCK FULL SENSI (LOW / NORMAL / HIGH) & PRO DPI VAULT").apply {
+        sensiUnlockButton = button(SENSI_UNLOCK_BUTTON_LABEL).apply {
             textSize = 12f
             maxLines = 3
             gravity = Gravity.CENTER
@@ -548,13 +569,7 @@ class SuitePages(
             elevation = dp(8).toFloat()
             setOnClickListener {
                 if (sensiUnlocked) return@setOnClickListener
-                openSensiSmartLink()
-                sensiUnlocked = true
-                isEnabled = false
-                text = "✓ SENSI VAULT UNLOCKED"
-                sensiUnlockedContainer.visibility = View.VISIBLE
-                sensiUnlockedContainer.alpha = 0f
-                sensiUnlockedContainer.translationY = dp(12).toFloat()
+                updateSensiUnlockState(unlockSensiVault())
                 sensiUnlockedContainer.animate()
                     .alpha(1f)
                     .translationY(0f)
@@ -1443,6 +1458,8 @@ class SuitePages(
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
 
     companion object {
+        private const val SENSI_UNLOCK_BUTTON_LABEL =
+            "⚡ UNLOCK FULL SENSI (LOW / NORMAL / HIGH) & PRO DPI VAULT"
         private const val TAG = "PulsePingSuite"
         private const val DNS_SCAN_PORT = 53
         private const val DNS_SCAN_TIMEOUT_MILLIS = 1_200
