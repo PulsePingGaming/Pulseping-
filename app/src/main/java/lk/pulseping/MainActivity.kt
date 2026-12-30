@@ -145,6 +145,18 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {}
             setContentView(R.layout.activity_main)
+        addContentView(
+            android.widget.Button(this).apply {
+                text = "⚙"
+                contentDescription = "Settings"
+                setOnClickListener { SettingsDialog.show(this@MainActivity) }
+            },
+            android.widget.FrameLayout.LayoutParams(
+                (48 * resources.displayMetrics.density).toInt(),
+                (48 * resources.displayMetrics.density).toInt(),
+                android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL
+            )
+        )
 
             val rootContainer = findViewById<View>(R.id.rootContainer)
             ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->

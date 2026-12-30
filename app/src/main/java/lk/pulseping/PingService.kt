@@ -6,15 +6,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -23,6 +24,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -32,6 +34,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 class PingService : Service() {
@@ -41,13 +44,21 @@ class PingService : Service() {
     private lateinit var workerThread: HandlerThread
     private lateinit var workerHandler: Handler
     private lateinit var notificationManager: NotificationManager
-    private val executor = Executors.newFixedThreadPool(5)
-    private var cellularNetwork: Network? = null
+    private val executor = Executors.newFixedThreadPool(6)
+    @Volatile private var lastNetwork: Network? = null
+    @Volatile private var autoMode = false
+    private var latencySum = 0L
+    private var jitterSum = 0L
+    private var minLatency = Long.MAX_VALUE
+    private var maxLatency = 0L
+    private var lastAlertAt = 0L
+    private var keepAlive: ScheduledExecutorService? = null
+    private var keepAliveCleanup: Runnable? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var paused = false
     private var targetName = "AUTO SMART"
-    private var host = "1.1.1.1"
+    @Volatile private var host = "1.1.1.1"
     private var hostPort = 53
     private var sampleCount = 0
     private var failedCount = 0
@@ -63,15 +74,27 @@ class PingService : Service() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            val cm = getSystemService(ConnectivityManager::class.java)
-            val caps = cm?.getNetworkCapabilities(network)
-            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                cellularNetwork = network
-            }
+            val changed = network != lastNetwork
+            lastNetwork = network
+            if (changed && autoMode && !paused) benchmarkBestNode()
         }
         override fun onLost(network: Network) {
-            if (network == cellularNetwork) cellularNetwork = null
+            if (network == lastNetwork) lastNetwork = null
+        }
+    }
+
+    private val deviceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val prefs = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                if (prefs.getBoolean(KEY_STOP_SCREEN_OFF, false)) stopSelf()
+                return
+            }
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            val charging = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            if (prefs.getBoolean(KEY_STOP_LOW_BATTERY, false) && !charging &&
+                level >= 0 && level * 100 / scale <= 15) stopSelf()
         }
     }
 
@@ -82,19 +105,19 @@ class PingService : Service() {
         workerThread = HandlerThread("PulsePingRadio").apply { start() }
         workerHandler = Handler(workerThread.looper)
         val cm = getSystemService(ConnectivityManager::class.java)
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
-            .build()
-        try { cm?.registerNetworkCallback(request, networkCallback) } catch (e: RuntimeException) {
-            Log.w(TAG, "Unable to register cellular callback", e)
+        lastNetwork = cm?.activeNetwork
+        try { cm?.registerDefaultNetworkCallback(networkCallback) } catch (e: RuntimeException) {
+            Log.w(TAG, "Unable to register network callback", e)
         }
+        registerReceiver(deviceReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+        })
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
-            ACTION_PAUSE -> { paused = true; workerHandler.removeCallbacksAndMessages(null); releaseSignalLocks(); return START_NOT_STICKY }
+            ACTION_PAUSE -> { paused = true; workerHandler.removeCallbacksAndMessages(null); stopKeepAlive(); releaseSignalLocks(); return START_NOT_STICKY }
             ACTION_RESUME -> { paused = false; acquireSignalLocks(); scheduleLiveProbes(); return START_NOT_STICKY }
         }
         targetName = intent?.getStringExtra(EXTRA_TARGET_NAME) ?: "AUTO SMART"
@@ -108,7 +131,10 @@ class PingService : Service() {
         }
         startAsForeground()
         acquireSignalLocks()
-        benchmarkBestNode()
+        sampleCount = 0; failedCount = 0; lastLatency = null
+        latencySum = 0; jitterSum = 0; minLatency = Long.MAX_VALUE; maxLatency = 0
+        autoMode = targetName == "AUTO SMART"
+        if (autoMode) benchmarkBestNode()
         scheduleLiveProbes()
         getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE).edit()
             .putBoolean(KEY_RUNNING, true).putBoolean(KEY_PAUSED, false).apply()
@@ -119,17 +145,21 @@ class PingService : Service() {
     private fun benchmarkBestNode() {
         executor.execute {
             val futures = nodes.map { node ->
-                executor.submit<Pair<Node, Long?>> { node to probeTcp(node.host, node.port) }
+                executor.submit<Pair<Node, Long?>> { node to medianLatency(node) }
             }
             val results = futures.mapNotNull {
-                try { it.get(800, TimeUnit.MILLISECONDS) } catch (_: Exception) { null }
-            }.filter { it.second != null }
-            val winner = results.minByOrNull { it.second ?: Long.MAX_VALUE }
-            val (node, latency) = winner ?: (Node("Cloudflare Gaming", "1.1.1.1", 53) to probeTcp("1.1.1.1", 53))
+                try { it.get(4, TimeUnit.SECONDS) } catch (_: Exception) { null }
+            }
+            results.forEach { (node, ms) ->
+                Log.i(TAG, "Benchmark ${node.name}: ${ms ?: "failed"} ms")
+            }
+            // Keep the current server if every node failed.
+            val (node, latency) = results.filter { it.second != null }
+                .minByOrNull { it.second!! } ?: return@execute
             targetName = node.name
             host = node.host
             hostPort = node.port
-            val ms = latency?.coerceAtLeast(1) ?: 999L
+            val ms = latency!!.coerceAtLeast(1)
             getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE).edit()
                 .putString(KEY_TARGET_NAME, node.name)
                 .putString(KEY_HOST, node.host)
@@ -137,6 +167,24 @@ class PingService : Service() {
                 .apply()
             appendLogLine("[${timestamp()}] ✔ LOCKED: ${node.name} (${ms} ms) · LOSS 0%")
             sendBroadcast(Intent(ACTION_ACTIVE_NODE).putExtra("node_name", node.name).putExtra("node_ms", ms))
+        }
+    }
+
+    /** Median of 5 probes; null unless at least 3 of them get a reply. */
+    private fun medianLatency(node: Node): Long? {
+        val samples = (1..5).mapNotNull {
+            if (node.port == 53) udpProbe(node.host) else probeTcp(node.host, node.port)
+        }.sorted()
+        return if (samples.size >= 3) samples[samples.size / 2] else null
+    }
+
+    private fun checkAlert(latency: Long?) {
+        val limit = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE).getInt(KEY_ALERT_MS, 0)
+        val now = SystemClock.elapsedRealtime()
+        if (limit <= 0 || latency == null || latency <= limit || now - lastAlertAt < 30_000) return
+        lastAlertAt = now
+        mainHandler.post {
+            Toast.makeText(this, "High ping: $latency ms", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -156,7 +204,7 @@ class PingService : Service() {
     }
 
     private fun probeTcp(address: String, port: Int): Long? = try {
-        val network = cellularNetwork ?: getSystemService(ConnectivityManager::class.java)?.activeNetwork
+        val network = getSystemService(ConnectivityManager::class.java)?.activeNetwork
         val destination = InetAddress.getByName(address)
         val started = SystemClock.elapsedRealtime()
         val socket = network?.socketFactory?.createSocket() ?: java.net.Socket()
@@ -173,8 +221,7 @@ class PingService : Service() {
                 if (paused) return
                 val started = SystemClock.elapsedRealtime()
                 val tcp = probeTcp(host, hostPort)
-                val udp = udpBurst(host)
-                val ms = tcp ?: udp
+                val ms = tcp ?: udpProbe(host) ?: if (targetName == "CUSTOM IP") probeTcp(host, 443) else null
                 val elapsed = ms ?: (SystemClock.elapsedRealtime() - started)
                 val reachable = ms != null
                 if (reachable) sampleCount++ else { failedCount++; sampleCount++ }
@@ -184,6 +231,17 @@ class PingService : Service() {
                 val jitter = if (latency != null && lastLatency != null)
                     kotlin.math.abs(latency - lastLatency!!).coerceAtMost(999L) else 0L
                 lastLatency = latency
+                if (latency != null) {
+                    latencySum += latency
+                    jitterSum += jitter
+                    minLatency = minOf(minLatency, latency)
+                    maxLatency = maxOf(maxLatency, latency)
+                }
+                val ok = sampleCount - failedCount
+                val report = if (ok == 0) "No replies (loss 100%)" else
+                    "Avg ${latencySum / ok} ms, min $minLatency, max $maxLatency\n" +
+                    "Jitter ${jitterSum / ok} ms, loss ${"%.1f".format(Locale.US, loss)}%"
+                checkAlert(latency)
                 val prefs = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
                 val history = prefs.getString(KEY_HISTORY, "")
                     .orEmpty()
@@ -194,11 +252,9 @@ class PingService : Service() {
                 if (latency != null) history += latency.coerceAtMost(999L).toInt()
                 val timestamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
                 val logLine = if (latency != null)
-                    "[$timestamp] ⚡ 4G/5G RADIO: RRC_CONNECTED [${
-                        latency
-                    }ms BURST]"
+                    "[$timestamp] $targetName: $latency ms"
                 else
-                    "[$timestamp] ↻ REROUTING: Switching optimal gateway..."
+                    "[$timestamp] $targetName: no reply"
                 prefs.edit()
                     .putString(KEY_PING, pingText)
                     .putString(KEY_JITTER, jitter.toString())
@@ -207,6 +263,7 @@ class PingService : Service() {
                     .putInt(KEY_PROBES_SENT, preferencesSent() + 1)
                     .putInt(KEY_PROBES_FAILED, failedCount)
                     .putString(KEY_LOG, logLine)
+                    .putString(KEY_REPORT, report)
                     .putString(KEY_HISTORY, history.joinToString(","))
                     .apply()
                 appendLogLine(logLine)
@@ -218,34 +275,69 @@ class PingService : Service() {
             }
         }
         workerHandler.post(task)
-        workerHandler.postDelayed(object : Runnable {
-            override fun run() {
-                if (!paused) {
-                    udpBurst(host)
-                    probeTcp(host, hostPort)
-                    workerHandler.postDelayed(this, 80L)
-                }
-            }
-        }, 80L)
+        startKeepAlive()
     }
 
     private fun preferencesSent(): Int =
         getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE).getInt(KEY_PROBES_SENT, 0)
 
-    private fun udpBurst(address: String): Long? = try {
-        val network = cellularNetwork ?: getSystemService(ConnectivityManager::class.java)?.activeNetwork
-        val destination = InetAddress.getByName(address)
-        val socket = DatagramSocket()
-        socket.use {
-            it.soTimeout = 180
-            network?.bindSocket(it)
-            it.connect(destination, 53)
-            val payload = byteArrayOf(1, 2, 3, 4)
+    /** Sends a small DNS query on a fixed interval without waiting for replies. */
+    private fun startKeepAlive() {
+        stopKeepAlive()
+        val interval = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+            .getLong(KEY_INTERVAL_MS, 200L).coerceIn(100L, 1000L)
+        keepAlive = Executors.newSingleThreadScheduledExecutor().also { scheduler ->
+            var socket: DatagramSocket? = null
+            var socketKey: Pair<String, Network?>? = null
+            var queryId = 0
+            scheduler.scheduleWithFixedDelay({
+                try {
+                    val key = host to currentNetwork()
+                    if (socket == null || socketKey != key) {
+                        socket?.close()
+                        socket = DatagramSocket().also {
+                            key.second?.bindSocket(it)
+                            it.connect(InetAddress.getByName(key.first), 53)
+                        }
+                        socketKey = key
+                    }
+                    queryId = (queryId + 1) and 0xffff
+                    val query = DnsProbe.createQuery(queryId)
+                    socket?.send(DatagramPacket(query, query.size))
+                } catch (_: Exception) {
+                    socket?.close()
+                    socket = null
+                }
+            }, 0L, interval, TimeUnit.MILLISECONDS)
+            // Runs after shutdown(), on the same thread, to close the socket.
+            keepAliveCleanup = Runnable { socket?.close() }
+        }
+    }
+
+    private fun stopKeepAlive() {
+        keepAlive?.let { scheduler ->
+            keepAliveCleanup?.let { scheduler.execute(it) }
+            scheduler.shutdown()
+        }
+        keepAlive = null
+        keepAliveCleanup = null
+    }
+
+    private fun currentNetwork(): Network? =
+        getSystemService(ConnectivityManager::class.java)?.activeNetwork
+
+    private fun udpProbe(address: String): Long? = try {
+        DatagramSocket().use {
+            it.soTimeout = 350
+            currentNetwork()?.bindSocket(it)
+            it.connect(InetAddress.getByName(address), 53)
+            val queryId = (SystemClock.elapsedRealtime() and 0xffff).toInt()
+            val query = DnsProbe.createQuery(queryId)
             val start = SystemClock.elapsedRealtime()
-            it.send(DatagramPacket(payload, payload.size))
-            val response = ByteArray(8)
-            try { it.receive(DatagramPacket(response, response.size)) } catch (_: Exception) { }
-            SystemClock.elapsedRealtime() - start
+            it.send(DatagramPacket(query, query.size))
+            val response = DatagramPacket(ByteArray(512), 512)
+            it.receive(response)
+            if (DnsProbe.isValidResponse(response, queryId)) SystemClock.elapsedRealtime() - start else null
         }
     } catch (_: Exception) {
         null
@@ -299,7 +391,7 @@ class PingService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("PulsePing · $targetName")
-            .setContentText(ping?.let { "$it ms · cellular signal lock" } ?: "Finding fastest gaming node")
+            .setContentText(ping?.let { "$it ms · monitoring" } ?: "Finding fastest gaming node")
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(intent).build()
     }
 
@@ -317,7 +409,9 @@ class PingService : Service() {
         paused = true
         workerHandler.removeCallbacksAndMessages(null)
         workerThread.quitSafely()
+        stopKeepAlive()
         releaseSignalLocks()
+        try { unregisterReceiver(deviceReceiver) } catch (_: IllegalArgumentException) {}
         executor.shutdownNow()
         try { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) } catch (_: Exception) {}
         getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE).edit()
@@ -344,6 +438,11 @@ class PingService : Service() {
         const val KEY_LOG = "log"
         const val KEY_LOG_LINES = "log_lines"
         const val KEY_HISTORY = "ping_history"
+        const val KEY_INTERVAL_MS = "interval_ms"
+        const val KEY_ALERT_MS = "alert_ms"
+        const val KEY_STOP_LOW_BATTERY = "stop_low_battery"
+        const val KEY_STOP_SCREEN_OFF = "stop_screen_off"
+        const val KEY_REPORT = "session_report"
         const val KEY_PROBES_SENT = "packets_sent"
         const val KEY_PROBES_FAILED = "packets_dropped"
         const val EXTRA_TARGET_NAME = "target_name"
