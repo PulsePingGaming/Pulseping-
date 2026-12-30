@@ -145,18 +145,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (_: Throwable) {}
             setContentView(R.layout.activity_main)
-        addContentView(
-            android.widget.Button(this).apply {
-                text = "⚙"
-                contentDescription = "Settings"
-                setOnClickListener { SettingsDialog.show(this@MainActivity) }
-            },
-            android.widget.FrameLayout.LayoutParams(
-                (48 * resources.displayMetrics.density).toInt(),
-                (48 * resources.displayMetrics.density).toInt(),
-                android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL
-            )
-        )
+            findViewById<View>(R.id.settingsButton).setOnClickListener { SettingsDialog.show(this) }
 
             val rootContainer = findViewById<View>(R.id.rootContainer)
             ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
@@ -1054,6 +1043,15 @@ class MainActivity : AppCompatActivity() {
         serviceStatus.setTextColor(targetColor)
         animatePingValue(ping)
         pingValue.setTextColor(targetColor)
+        val liveMs = ping?.toLongOrNull()
+        if (running && !paused && liveMs != null) {
+            val tier = when {
+                liveMs < 60 -> R.color.neon_green
+                liveMs <= 120 -> R.color.amber
+                else -> R.color.danger
+            }
+            pingValue.setTextColor(getColor(tier))
+        }
         jitterValue.text = jitter?.let { "$it ms" } ?: "-- ms"
         lossValue.text = "${"%.1f".format(java.util.Locale.US, loss)}%"
         probesSentValue.text = preferences.getInt(PingService.KEY_PROBES_SENT, 0).toString()
