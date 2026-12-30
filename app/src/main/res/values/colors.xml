@@ -1,12 +1,13 @@
 <resources>
-    <color name="background">#070306</color>
-    <color name="surface">#12080E</color>
-    <color name="surface_alt">#1C0A10</color>
-    <color name="border">#2E1220</color>
-    <color name="crimson">#FF1E42</color>
-    <color name="neon_green">#00FF88</color>
-    <color name="neon_cyan">#FF526A</color>
-    <color name="text_primary">#FFFFFF</color>
-    <color name="text_secondary">#A9949A</color>
-    <color name="danger">#FF1744</color>
+    <color name="background">#0A0B0F</color>
+    <color name="surface">#14161D</color>
+    <color name="surface_alt">#1C1F28</color>
+    <color name="border">#272B36</color>
+    <color name="crimson">#FF3B5C</color>
+    <color name="neon_green">#2EE6A0</color>
+    <color name="neon_cyan">#FF6B81</color>
+    <color name="text_primary">#F5F6FA</color>
+    <color name="text_secondary">#9AA0AE</color>
+    <color name="danger">#FF4D4F</color>
+    <color name="amber">#FFC247</color>
 </resources>
